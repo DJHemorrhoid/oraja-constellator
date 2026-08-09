@@ -1,4 +1,4 @@
-oraja-constellator v2.0.41
+oraja-constellator v2.0.43
 ================================
 
 beatoraja系BMSプレイヤー向けのBMS選曲支援ツールです。

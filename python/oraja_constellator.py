@@ -51,6 +51,7 @@ from core import (
     analyze_selected_tables,
     analyze_song_database,
     active_default_folders,
+    existing_user_default_folders,
     apply_default_folder_visibility,
     clean_generated_folder_catalog,
     common_root_candidates,
@@ -1457,7 +1458,9 @@ class ExistingFolderVisibilityDialog(tk.Toplevel):
         self.refresh()
 
     def _folders(self) -> list[DefaultFolderEntry]:
-        return active_default_folders(self.app.settings, self.app.env.root if self.app.env else None)
+        return existing_user_default_folders(
+            self.app.settings, self.app.env.root if self.app.env else None
+        )
 
     def refresh(self) -> None:
         selected = set(self.tree.selection())
@@ -3970,7 +3973,7 @@ class MainApp:
         if self.default_folder_tree:
             selected = set(self.default_folder_tree.selection())
             self.default_folder_tree.delete(*self.default_folder_tree.get_children())
-            for entry in active_default_folders(self.settings, self.env.root if self.env else None):
+            for entry in existing_user_default_folders(self.settings, self.env.root if self.env else None):
                 payload = entry.data or {}
                 kind = "階層フォルダ" if payload.get("folder") else ("SQLフォルダ" if payload.get("sql") else "その他")
                 self.default_folder_tree.insert(
@@ -4150,7 +4153,7 @@ class MainApp:
 
     def set_default_folder_visibility(self, visible: bool) -> None:
         ids = self.selected_default_folder_ids()
-        folders = active_default_folders(self.settings, self.env.root if self.env else None)
+        folders = existing_user_default_folders(self.settings, self.env.root if self.env else None)
         for entry in folders:
             if entry.entry_id in ids:
                 entry.visible = visible
@@ -4365,10 +4368,13 @@ class MainApp:
         self.save_settings_now()
         if not self.env:
             raise ToolError("beatoraja環境が未読込です")
-        # 過去版で表示状態管理へ紛れ込んだ自ツール生成フォルダーは、
-        # 同名衝突判定より先に除去する。これにより更新後の再生成を冪等にする。
+        # default.json may have been edited by another tool after this app loaded.
+        # Refresh the user-folder catalog immediately before collision checks, then
+        # purge any stale self-generated roots that older builds accidentally stored
+        # there. This keeps generation safe even in heavily customized environments.
+        imported = sync_default_folder_catalog(self.settings, self.env.default_json)
         cleaned = clean_generated_folder_catalog(self.settings, self.env.root)
-        if cleaned:
+        if imported or cleaned:
             self.save_settings_now()
         if not self.tables:
             raise ToolError("難易度表が未読込です")
@@ -4393,7 +4399,9 @@ class MainApp:
         if runtime.instant_density_table_enabled:
             generated_names.add("表外差分即席難易度表")
         collisions = sorted(
-            generated_names & {entry.name for entry in active_default_folders(runtime, self.env.root) if entry.visible}
+            generated_names & {
+                entry.name for entry in existing_user_default_folders(runtime, self.env.root) if entry.visible
+            }
         )
         if collisions:
             raise ToolError("既存default.json項目とフォルダ名が重複しています: " + ", ".join(collisions))

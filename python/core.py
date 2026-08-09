@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "2.0.41"
+APP_VERSION = "2.0.43"
 
 
 # songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
@@ -125,13 +125,12 @@ from attribute_rule_pack import get_active_rule_pack_info
 MANAGED_ROOT_NAME = "[BMS Filter] 選曲支援"
 # 過去版がdefault.jsonへ生成したルート名。表示状態管理へ誤って取り込まれた
 # 旧生成物を通常フォルダーとして扱わないため、世代を跨いで予約名として保持する。
+SPLIT_DYNAMIC_ROOT_NAMES = ("動的検索", "NEXT-EASY", "NEXT-HARD")
 LEGACY_MANAGED_ROOT_NAMES = (
     MANAGED_ROOT_NAME,
     "[BMSCF] 選曲支援",
     "[oraja-constellator] 動的検索",
-    "動的検索",
-    "NEXT-EASY",
-    "NEXT-HARD",
+    *SPLIT_DYNAMIC_ROOT_NAMES,
 )
 SETTINGS_VERSION = 24
 DEFAULT_SIMPLE_FILTER_SET_ORDER = ["譜面傾向", "平均密度", "プレイ状況", "クリア状況", "スコア状況"]
@@ -1521,27 +1520,50 @@ def active_default_folders(settings: AppSettings, root: Path | None) -> list[Def
     return profile.default_folders if profile else []
 
 
+def existing_user_default_folders(settings: AppSettings, root: Path | None) -> list[DefaultFolderEntry]:
+    """Return only user/third-party roots eligible for visibility control."""
+    return [
+        entry for entry in active_default_folders(settings, root)
+        if not _is_tool_managed_root_payload(entry.data)
+    ]
+
+
+def _is_tool_managed_root_payload(value: Any) -> bool:
+    """Return True only for roots owned by oraja-constellator.
+
+    Fixed browser-managed root names are reserved by the tool.  Standing folders
+    can have arbitrary difficulty-table names, so ownership for those roots is
+    detected from the private ``bmscf_*`` SQL marker rather than from a historical
+    name list.  This avoids hiding or overwriting an unrelated user/third-party
+    folder merely because it happens to reuse a name that the tool generated in
+    the past.
+    """
+    if not isinstance(value, dict):
+        return False
+    name = str(value.get("name") or "")
+    if name in LEGACY_MANAGED_ROOT_NAMES:
+        return True
+    return _is_generated_folder_payload(value)
+
+
 def clean_generated_folder_catalog(settings: AppSettings, root: Path) -> int:
     """Remove tool-generated roots accidentally stored as ordinary visibility entries.
 
-    Some older builds synchronized default.json before recording the generated root
-    names.  If the user changed visibility in that state, a generated root could be
-    persisted in the per-environment catalog.  A later build would then see that
-    stale entry as an ordinary folder and reject generation because the name
-    collided with the new generated root.
+    Older builds could import generated roots into the per-environment visibility
+    catalog.  They must never appear in the "existing folder" visibility screen,
+    otherwise a later regeneration can collide with or duplicate the stale copy.
 
-    Only entries that are known/tracked as tool-managed, or whose payload contains
-    the private bmscf_* SQL marker, are removed.  Unrelated user folders are kept so
-    genuine name collisions are still reported.
+    Variable standing-folder names are *not* treated as owned just because they
+    appear in ``managed_folder_names``.  A private bmscf_* marker is required, so a
+    genuine user folder that later reuses an old generated name remains user-owned.
     """
-    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
     removed = 0
 
     def cleaned(entries: list[DefaultFolderEntry]) -> list[DefaultFolderEntry]:
         nonlocal removed
         result: list[DefaultFolderEntry] = []
         for entry in entries:
-            if entry.name in managed_names or _is_generated_folder_payload(entry.data):
+            if _is_tool_managed_root_payload(entry.data):
                 removed += 1
                 continue
             result.append(entry)
@@ -1561,7 +1583,6 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
     data = safe_load_json(default_json_path, [])
     if not isinstance(data, list):
         raise ToolError(f"folder/default.json のルートが配列ではありません: {default_json_path}")
-    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
     environment_root = default_json_path.parent.parent
     profile = get_default_folder_profile(settings, environment_root)
     # 旧版が表示状態カタログへ取り込んだ生成物を、default.json再読込時にも
@@ -1569,20 +1590,29 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
     clean_generated_folder_catalog(settings, environment_root)
     profile = get_default_folder_profile(settings, environment_root)
     catalog = list(profile.default_folders if profile else settings.default_folders)
-    by_name: dict[str, list[DefaultFolderEntry]] = {}
+
+    def match_key(payload: dict[str, Any]) -> tuple[str, str]:
+        # Named roots are matched by their actual root name. Hand-edited objects
+        # without a name are matched by anonymous ordinal rather than by the
+        # temporary display label/index, so repeated rewrites cannot duplicate them.
+        explicit_name = str(payload.get("name") or "").strip()
+        return ("name", explicit_name) if explicit_name else ("anonymous", "")
+
+    by_key: dict[tuple[str, str], list[DefaultFolderEntry]] = {}
     for entry in catalog:
-        by_name.setdefault(entry.name, []).append(entry)
-    used_count: dict[str, int] = {}
+        by_key.setdefault(match_key(entry.data), []).append(entry)
+    used_count: dict[tuple[str, str], int] = {}
     imported = 0
     for index, payload in enumerate(data):
         if not isinstance(payload, dict):
             continue
-        name = _entry_name(payload, index)
-        if name in managed_names or _is_generated_folder_payload(payload):
+        if _is_tool_managed_root_payload(payload):
             continue
-        ordinal = used_count.get(name, 0)
-        used_count[name] = ordinal + 1
-        candidates = by_name.get(name, [])
+        key = match_key(payload)
+        ordinal = used_count.get(key, 0)
+        used_count[key] = ordinal + 1
+        candidates = by_key.get(key, [])
+        name = _entry_name(payload, index)
         if ordinal < len(candidates):
             entry = candidates[ordinal]
             entry.name = name
@@ -1590,7 +1620,7 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
         else:
             entry = DefaultFolderEntry(name=name, visible=True, data=dict(payload))
             catalog.append(entry)
-            by_name.setdefault(name, []).append(entry)
+            by_key.setdefault(key, []).append(entry)
             imported += 1
     if profile:
         profile.default_folders = catalog
@@ -1617,22 +1647,42 @@ def apply_default_folder_visibility(
     else:
         data = []
 
-    # Capture roots added outside this tool before rewriting.  Matching catalog
+    # Capture roots added outside this tool before rewriting. Matching catalog
     # entries keep their existing visible flag, so an already hidden entry is not
-    # accidentally re-enabled.
+    # accidentally re-enabled. Tool-generated roots are never imported into the
+    # visibility catalog and are preserved byte-for-structure here.
     sync_default_folder_catalog(settings, default_json_path)
-    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
-    managed_roots = [
-        dict(payload) for payload in data
-        if isinstance(payload, dict) and _entry_name(payload, 0) in managed_names
-    ]
+    environment_root = default_json_path.parent.parent
+    clean_generated_folder_catalog(settings, environment_root)
+
+    # Keep malformed/unknown root values untouched rather than deleting data we do
+    # not understand. beatoraja normally uses objects here, but preserving opaque
+    # values makes this operation non-destructive for hand-edited files.
+    opaque_roots = [payload for payload in data if not isinstance(payload, dict)]
+
+    # If an old bug left duplicate generated roots, keep only the last definition
+    # for each root name while visibility is being edited. Regeneration will replace
+    # the definition again, but visibility changes must not perpetuate duplicates.
+    managed_reversed: list[dict[str, Any]] = []
+    seen_managed_names: set[str] = set()
+    for payload in reversed(data):
+        if not _is_tool_managed_root_payload(payload):
+            continue
+        name = str(payload.get("name") or "")
+        key = name or json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        if key in seen_managed_names:
+            continue
+        seen_managed_names.add(key)
+        managed_reversed.append(dict(payload))
+    managed_roots = list(reversed(managed_reversed))
+
     visible_existing = [
         dict(entry.data)
-        for entry in active_default_folders(settings, default_json_path.parent.parent)
-        if entry.visible
+        for entry in active_default_folders(settings, environment_root)
+        if entry.visible and not _is_tool_managed_root_payload(entry.data)
     ]
     backup = backup_file(default_json_path, "visibility") if default_json_path.exists() else None
-    atomic_write_json(default_json_path, visible_existing + managed_roots)
+    atomic_write_json(default_json_path, visible_existing + opaque_roots + managed_roots)
     return backup
 
 
@@ -1656,24 +1706,17 @@ def _is_generated_folder_payload(value: Any) -> bool:
 def _remove_managed_entries_from_catalog(
     settings: AppSettings,
     environment_root: Path,
-    managed_names: set[str],
 ) -> None:
-    """Remove generated roots accidentally captured as ordinary user folders.
-
-    Older builds could import a generated root into the per-environment catalog
-    before its name had been recorded as managed.  Once captured there, every
-    later apply operation wrote the old payload and then appended the newly
-    generated payload, causing duplicate roots to grow over time.
-    """
+    """Remove generated roots accidentally captured as ordinary user folders."""
     profile = get_default_folder_profile(settings, environment_root, create=False)
     if profile is not None:
         profile.default_folders = [
             entry for entry in profile.default_folders
-            if entry.name not in managed_names and not _is_generated_folder_payload(entry.data)
+            if not _is_tool_managed_root_payload(entry.data)
         ]
     settings.default_folders = [
         entry for entry in settings.default_folders
-        if entry.name not in managed_names and not _is_generated_folder_payload(entry.data)
+        if not _is_tool_managed_root_payload(entry.data)
     ]
 
 
@@ -1682,46 +1725,79 @@ def write_default_json_layout(
     settings: AppSettings,
     generated_roots: list[dict[str, Any]],
 ) -> Path | None:
-    # v2の動的検索ルートはスマホパネル開始時に一度だけ設置される。
-    # v1系の静的フォルダーを再生成しても消さないよう、既存payloadを管理ルートとして引き継ぐ。
-    preserved_dynamic_roots: list[dict[str, Any]] = []
+    """Merge standing folders into an arbitrary existing default.json safely.
+
+    Rules:
+    - user/third-party root objects are preserved through the visibility catalog;
+    - opaque non-object root values are preserved untouched;
+    - roots already generated by this tool are replaced, never appended twice;
+    - dynamic search/NEXT are preserved as independent top-level roots and placed
+      after the standing folders in the fixed order;
+    - an unrelated existing folder with the same name as a new generated root is
+      treated as a real collision and is never silently overwritten.
+    """
     if default_json_path.exists():
         current_payload = safe_load_json(default_json_path, [])
-        if isinstance(current_payload, list):
-            preserved_dynamic_roots = [
-                dict(item) for item in current_payload
-                if isinstance(item, dict) and any(
-                    marker in json.dumps(item, ensure_ascii=False)
-                    for marker in ("bmscf_v2_filter_state", "bmscf_v2_current_selection")
-                )
-            ]
-    generated_roots = preserved_dynamic_roots + list(generated_roots)
+        if not isinstance(current_payload, list):
+            raise ToolError(f"folder/default.json のルートが配列ではありません: {default_json_path}")
+    else:
+        current_payload = []
 
-    # Register the current root names *before* catalog synchronization.  This
-    # prevents the just-generated roots from being mistaken for existing user
-    # folders, including on the first run after upgrading from an older build.
+    # Preserve non-object values rather than destroying hand-edited/unknown data.
+    opaque_existing = [item for item in current_payload if not isinstance(item, dict)]
+
+    # Browser-managed roots are maintained by dynamic_selector.py, but a standing
+    # folder rebuild must keep their current payloads. If a past bug left duplicate
+    # copies, the last copy is considered current.
+    preserved_dynamic_by_name: dict[str, dict[str, Any]] = {}
+    for item in current_payload:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if name in SPLIT_DYNAMIC_ROOT_NAMES:
+            preserved_dynamic_by_name[name] = dict(item)
+    preserved_dynamic_roots = [
+        preserved_dynamic_by_name[name]
+        for name in SPLIT_DYNAMIC_ROOT_NAMES
+        if name in preserved_dynamic_by_name
+    ]
+
+    standing_roots = [dict(root) for root in generated_roots if isinstance(root, dict)]
+    generated_roots = standing_roots + preserved_dynamic_roots
     new_names = [
         str(root.get("name") or "")
-        for root in generated_roots
-        if isinstance(root, dict) and str(root.get("name") or "")
+        for root in standing_roots
+        if str(root.get("name") or "")
     ]
-    discovered_names: list[str] = []
-    if default_json_path.exists():
-        current_payload = safe_load_json(default_json_path, [])
-        if isinstance(current_payload, list):
-            discovered_names = [
-                str(item.get("name") or "")
-                for item in current_payload
-                if isinstance(item, dict)
-                and str(item.get("name") or "")
-                and _is_generated_folder_payload(item)
-            ]
-    managed_names = (
-        set(settings.managed_folder_names or [])
-        | set(LEGACY_MANAGED_ROOT_NAMES)
-        | set(new_names)
-        | set(discovered_names)
-    )
+
+    # Classify ownership *before* registering the new names. Historical generated
+    # names alone are intentionally not enough to claim ownership: a third-party
+    # folder may legitimately reuse one of those names later.
+    user_roots_now = [
+        item for item in current_payload
+        if isinstance(item, dict) and not _is_tool_managed_root_payload(item)
+    ]
+    user_names_now = {str(item.get("name") or "") for item in user_roots_now}
+    collisions = sorted({name for name in new_names if name and name in user_names_now})
+    if collisions:
+        raise ToolError(
+            "既存default.json項目とフォルダ名が重複しています: " + ", ".join(collisions)
+        )
+
+    # Synchronize all currently visible user roots before rebuilding. Generated
+    # roots are excluded by ownership detection and therefore never enter the UI
+    # visibility catalog.
+    sync_default_folder_catalog(settings, default_json_path)
+    environment_root = default_json_path.parent.parent
+    _remove_managed_entries_from_catalog(settings, environment_root)
+
+    # Record generated names for diagnostics/migration only. Ownership of variable
+    # standing roots is still determined by the private SQL marker on the payload.
+    discovered_names = [
+        str(item.get("name") or "")
+        for item in current_payload
+        if isinstance(item, dict) and _is_generated_folder_payload(item) and str(item.get("name") or "")
+    ]
     settings.managed_folder_names = list(dict.fromkeys(
         list(LEGACY_MANAGED_ROOT_NAMES)
         + list(settings.managed_folder_names or [])
@@ -1729,32 +1805,25 @@ def write_default_json_layout(
         + new_names
     ))
 
-    sync_default_folder_catalog(settings, default_json_path)
-    environment_root = default_json_path.parent.parent
-    _remove_managed_entries_from_catalog(settings, environment_root, managed_names)
-
     backup = backup_file(default_json_path, "bmscf") if default_json_path.exists() else None
     visible_existing = [
         dict(entry.data)
         for entry in active_default_folders(settings, environment_root)
-        if entry.visible and entry.name not in managed_names
+        if entry.visible and not _is_tool_managed_root_payload(entry.data)
     ]
 
-    # Rebuild the managed section from scratch on every apply.  Existing
-    # generated roots are never appended to; the same root names are replaced
-    # by the latest definition, so repeated use from either window is idempotent.
+    # Rebuild the managed section from scratch. Existing generated roots are never
+    # appended to, so repeated apply operations are idempotent.
     unique_generated: list[dict[str, Any]] = []
     emitted: set[str] = set()
     for root in generated_roots:
-        if not isinstance(root, dict):
-            continue
         name = str(root.get("name") or "")
         if not name or name in emitted:
             continue
         emitted.add(name)
         unique_generated.append(dict(root))
 
-    atomic_write_json(default_json_path, visible_existing + unique_generated)
+    atomic_write_json(default_json_path, visible_existing + opaque_existing + unique_generated)
     return backup
 
 
