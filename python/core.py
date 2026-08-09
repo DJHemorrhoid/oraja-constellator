@@ -13,6 +13,7 @@ import sys
 import unicodedata
 import tempfile
 import time
+import threading
 import urllib.request
 import uuid
 from fractions import Fraction
@@ -25,7 +26,81 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "1.0.17"
+APP_VERSION = "2.0.41"
+
+
+# songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
+# Serialize this process's access so our own background workers do not fight each other.
+SONGDATA_ACCESS_LOCK = threading.RLock()
+SQLITE_BUSY_TIMEOUT_SECONDS = 30
+
+
+def _sqlite_is_locked(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "database is locked" in text or "database table is locked" in text or "database schema is locked" in text
+
+
+def sqlite_retry_locked(action: Callable[[], Any], *, attempts: int = 7, base_delay: float = 0.08) -> Any:
+    """Retry a whole short SQLite operation when another connection owns the lock.
+
+    Retrying the complete transaction is safer than retrying an individual statement after
+    BEGIN IMMEDIATE has partially progressed. The delays cap at 1.5 seconds; each SQLite
+    connection also has its own busy_timeout.
+    """
+    last: BaseException | None = None
+    for index in range(max(1, int(attempts))):
+        try:
+            return action()
+        except sqlite3.OperationalError as exc:
+            if not _sqlite_is_locked(exc) or index + 1 >= attempts:
+                raise
+            last = exc
+            time.sleep(min(1.5, base_delay * (2 ** index)))
+    if last is not None:
+        raise last
+    raise RuntimeError("SQLite retry failed without an exception")
+
+
+def configure_sqlite_connection(
+    con: sqlite3.Connection,
+    *,
+    timeout_seconds: int = SQLITE_BUSY_TIMEOUT_SECONDS,
+    tool_owned: bool = False,
+) -> sqlite3.Connection:
+    """Apply consistent lock handling. WAL is used only for tool-owned databases.
+
+    songdata.db is intentionally not forced into WAL because beatoraja owns that database.
+    Our private analysis/note DBs can safely use WAL, which lets readers continue while a
+    short write is committed.
+    """
+    con.execute(f"PRAGMA busy_timeout={max(1, int(timeout_seconds)) * 1000}")
+    if tool_owned:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.Error:
+            pass
+    return con
+
+
+def serialized_songdata_access(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Serialize and retry operations touching beatoraja-owned songdata.db."""
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        with SONGDATA_ACCESS_LOCK:
+            try:
+                return sqlite_retry_locked(lambda: func(*args, **kwargs))
+            except sqlite3.OperationalError as exc:
+                if _sqlite_is_locked(exc):
+                    raise ToolError(
+                        "songdata.db が他の処理で長時間使用されています。\n"
+                        "短時間の競合は自動再試行しましたが解消しませんでした。\n"
+                        "beatorajaの楽曲DB更新中であれば、更新完了後にもう一度実行してください。"
+                    ) from exc
+                raise
+    wrapped.__name__ = getattr(func, "__name__", "wrapped")
+    wrapped.__doc__ = getattr(func, "__doc__", None)
+    return wrapped
+
 
 from attr_core import (  # noqa: E402  譜面属性解析 v0.9.5
     ATTR_CODES,
@@ -48,7 +123,17 @@ from attr_core import (  # noqa: E402  譜面属性解析 v0.9.5
 from attribute_rule_pack import get_active_rule_pack_info
 
 MANAGED_ROOT_NAME = "[BMS Filter] 選曲支援"
-SETTINGS_VERSION = 23
+# 過去版がdefault.jsonへ生成したルート名。表示状態管理へ誤って取り込まれた
+# 旧生成物を通常フォルダーとして扱わないため、世代を跨いで予約名として保持する。
+LEGACY_MANAGED_ROOT_NAMES = (
+    MANAGED_ROOT_NAME,
+    "[BMSCF] 選曲支援",
+    "[oraja-constellator] 動的検索",
+    "動的検索",
+    "NEXT-EASY",
+    "NEXT-HARD",
+)
+SETTINGS_VERSION = 24
 DEFAULT_SIMPLE_FILTER_SET_ORDER = ["譜面傾向", "平均密度", "プレイ状況", "クリア状況", "スコア状況"]
 LEGACY_SIMPLE_FILTER_SET_ORDER = ["プレイ状況", "クリア状況", "スコア状況", "平均密度", "譜面傾向"]
 DIFFICULTY_REGISTRY_FILENAME = "difficulty_scale_registry.json"
@@ -103,7 +188,7 @@ RANK_VALUES = {
 
 DENSITY_RANK_VALUES = ["下位10%", "下位25%", "中央50%", "上位25%", "上位10%"]
 RHYTHM_VALUES = ["16分系", "12分系"]
-ANALYSIS_VERSION = 5  # v0.9.7: 調波グリッド補正・低難度ルール・練習優先度低
+ANALYSIS_VERSION = 6  # 乱打形状(3-3 / 4-2系 / 5-1系)特徴量を含む解析スキーマ
 
 FIELD_DEFS: dict[str, dict[str, Any]] = {
     "played": {
@@ -386,7 +471,7 @@ class Preset:
     join: str = "AND"
     conditions: list[Condition] = dc_field(default_factory=list)
     group_name: str = ""
-    # 共有版の一覧切替単位。出力階層のgroup_nameとは独立。
+    # UI上のフィルターセット単位。出力階層のgroup_nameとは独立。
     set_name: str = ""
 
 
@@ -402,7 +487,7 @@ def _builtin_preset_id(slug: str) -> str:
 
 
 def make_initial_filter_presets() -> list[Preset]:
-    """共有版のフィルター定義はfilter_packs/*.jsonから読み込む。"""
+    """標準フィルター定義はfilter_packs/*.jsonから読み込む。"""
     return []
 
 def is_legacy_detailed_bpm_preset(preset: Preset) -> bool:
@@ -516,7 +601,7 @@ def _filter_pack_preset(pack_id: str, raw: dict[str, Any], source: Path) -> Pres
         if field_name not in FIELD_DEFS:
             raise ToolError(f"{source.name}: {local_id} の未対応項目です: {field_name}")
         if FIELD_DEFS[field_name].get("category") == "maker":
-            raise ToolError(f"{source.name}: 共有版では差分制作項目を使用できません: {field_name}")
+            raise ToolError(f"{source.name}: このバージョンでは差分制作項目を使用できません: {field_name}")
         op = str(item.get("op") or "=").strip()
         if op not in FIELD_DEFS[field_name].get("ops", []):
             raise ToolError(f"{source.name}: {local_id} / {field_name} の比較方法が不正です: {op}")
@@ -762,6 +847,8 @@ class AppSettings:
     maker_table_enabled: bool = False
     maker_diagnostic_enabled: bool = False
     maker_diagnostic_topmost: bool = True
+    # 常設フォルダーではレベル全体のランダムコースは生成しない。
+    # フィルター結果ごとのランダムコースは利用者がON/OFFを選べる。
     random_course_enabled: bool = False
     random_course_filter_enabled: bool = True
     random_course_stages: int = 4
@@ -943,8 +1030,10 @@ class AppSettings:
             maker_table_enabled=False,
             maker_diagnostic_enabled=bool(data.get("maker_diagnostic_enabled", False)),
             maker_diagnostic_topmost=bool(data.get("maker_diagnostic_topmost", True)),
+            # 常設フォルダーのレベル全体コースは生成しない。
+            # フィルター結果コースは旧版の設定値を引き継ぐ。
             random_course_enabled=False,
-            random_course_filter_enabled=True,
+            random_course_filter_enabled=bool(data.get("random_course_filter_enabled", True)),
             random_course_stages=max(1, min(20, int(data.get("random_course_stages", 4) or 4))),
             random_course_distinct=bool(data.get("random_course_distinct", True)),
             random_course_folder_name=str(data.get("random_course_folder_name", "ランダムコース") or "ランダムコース"),
@@ -1168,13 +1257,12 @@ def build_simple_runtime_settings(settings: AppSettings, tables: Iterable[TableI
             simple_filter_set_name(preset) in selected_sets
             and bool(settings.simple_preset_enabled.get(preset.preset_id, preset.visible))
         )
-    # 共有版は登録済み難易度表へのフィルター適用に限定する。
+    # フィルター適用対象は登録済み難易度表に限定する。
     runtime.instant_density_table_enabled = False
     runtime.maker_table_enabled = False
+    # レベル全体のコースは生成せず、フィルター結果コースだけ設定を引き継ぐ。
     runtime.random_course_enabled = False
-    # 公開版では、有効な各フィルター結果にランダムコースを用意する。
-    # コースは build_folder_tree() が「ランダムコース」子フォルダーへ隔離する。
-    runtime.random_course_filter_enabled = True
+    runtime.random_course_filter_enabled = bool(settings.random_course_filter_enabled)
     return runtime
 
 
@@ -1433,6 +1521,39 @@ def active_default_folders(settings: AppSettings, root: Path | None) -> list[Def
     return profile.default_folders if profile else []
 
 
+def clean_generated_folder_catalog(settings: AppSettings, root: Path) -> int:
+    """Remove tool-generated roots accidentally stored as ordinary visibility entries.
+
+    Some older builds synchronized default.json before recording the generated root
+    names.  If the user changed visibility in that state, a generated root could be
+    persisted in the per-environment catalog.  A later build would then see that
+    stale entry as an ordinary folder and reject generation because the name
+    collided with the new generated root.
+
+    Only entries that are known/tracked as tool-managed, or whose payload contains
+    the private bmscf_* SQL marker, are removed.  Unrelated user folders are kept so
+    genuine name collisions are still reported.
+    """
+    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
+    removed = 0
+
+    def cleaned(entries: list[DefaultFolderEntry]) -> list[DefaultFolderEntry]:
+        nonlocal removed
+        result: list[DefaultFolderEntry] = []
+        for entry in entries:
+            if entry.name in managed_names or _is_generated_folder_payload(entry.data):
+                removed += 1
+                continue
+            result.append(entry)
+        return result
+
+    profile = get_default_folder_profile(settings, root, create=False)
+    if profile is not None:
+        profile.default_folders = cleaned(profile.default_folders)
+    settings.default_folders = cleaned(settings.default_folders)
+    return removed
+
+
 def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) -> int:
     """default.jsonのBMSCF管理外ルートを設定へ取り込み、非表示項目も元の順序で保持する。"""
     if not default_json_path.exists():
@@ -1440,8 +1561,12 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
     data = safe_load_json(default_json_path, [])
     if not isinstance(data, list):
         raise ToolError(f"folder/default.json のルートが配列ではありません: {default_json_path}")
-    managed_names = set(settings.managed_folder_names or []) | {MANAGED_ROOT_NAME}
+    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
     environment_root = default_json_path.parent.parent
+    profile = get_default_folder_profile(settings, environment_root)
+    # 旧版が表示状態カタログへ取り込んだ生成物を、default.json再読込時にも
+    # 再び通常フォルダーとして復活させない。
+    clean_generated_folder_catalog(settings, environment_root)
     profile = get_default_folder_profile(settings, environment_root)
     catalog = list(profile.default_folders if profile else settings.default_folders)
     by_name: dict[str, list[DefaultFolderEntry]] = {}
@@ -1453,7 +1578,7 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
         if not isinstance(payload, dict):
             continue
         name = _entry_name(payload, index)
-        if name in managed_names:
+        if name in managed_names or _is_generated_folder_payload(payload):
             continue
         ordinal = used_count.get(name, 0)
         used_count[name] = ordinal + 1
@@ -1496,7 +1621,7 @@ def apply_default_folder_visibility(
     # entries keep their existing visible flag, so an already hidden entry is not
     # accidentally re-enabled.
     sync_default_folder_catalog(settings, default_json_path)
-    managed_names = set(settings.managed_folder_names or []) | {MANAGED_ROOT_NAME}
+    managed_names = set(settings.managed_folder_names or []) | set(LEGACY_MANAGED_ROOT_NAMES)
     managed_roots = [
         dict(payload) for payload in data
         if isinstance(payload, dict) and _entry_name(payload, 0) in managed_names
@@ -1557,6 +1682,21 @@ def write_default_json_layout(
     settings: AppSettings,
     generated_roots: list[dict[str, Any]],
 ) -> Path | None:
+    # v2の動的検索ルートはスマホパネル開始時に一度だけ設置される。
+    # v1系の静的フォルダーを再生成しても消さないよう、既存payloadを管理ルートとして引き継ぐ。
+    preserved_dynamic_roots: list[dict[str, Any]] = []
+    if default_json_path.exists():
+        current_payload = safe_load_json(default_json_path, [])
+        if isinstance(current_payload, list):
+            preserved_dynamic_roots = [
+                dict(item) for item in current_payload
+                if isinstance(item, dict) and any(
+                    marker in json.dumps(item, ensure_ascii=False)
+                    for marker in ("bmscf_v2_filter_state", "bmscf_v2_current_selection")
+                )
+            ]
+    generated_roots = preserved_dynamic_roots + list(generated_roots)
+
     # Register the current root names *before* catalog synchronization.  This
     # prevents the just-generated roots from being mistaken for existing user
     # folders, including on the first run after upgrading from an older build.
@@ -1578,12 +1718,12 @@ def write_default_json_layout(
             ]
     managed_names = (
         set(settings.managed_folder_names or [])
-        | {MANAGED_ROOT_NAME}
+        | set(LEGACY_MANAGED_ROOT_NAMES)
         | set(new_names)
         | set(discovered_names)
     )
     settings.managed_folder_names = list(dict.fromkeys(
-        [MANAGED_ROOT_NAME]
+        list(LEGACY_MANAGED_ROOT_NAMES)
         + list(settings.managed_folder_names or [])
         + discovered_names
         + new_names
@@ -2589,6 +2729,7 @@ def load_tables(
     return tables
 
 
+@serialized_songdata_access
 def read_song_rows(
     song_db: Path,
     progress: ItemProgressCallback | None = None,
@@ -2598,7 +2739,8 @@ def read_song_rows(
     by_sha: dict[str, dict[str, Any]] = {}
     by_md5: dict[str, dict[str, Any]] = {}
     try:
-        con = sqlite3.connect(f"file:{song_db.as_posix()}?mode=ro", uri=True, timeout=10)
+        con = sqlite3.connect(f"file:{song_db.as_posix()}?mode=ro", uri=True, timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        configure_sqlite_connection(con)
         con.row_factory = sqlite3.Row
         if progress:
             progress(0, 1, "songdata.dbの件数を確認中")
@@ -2631,6 +2773,10 @@ def read_song_rows(
         con.close()
         if progress:
             progress(max(total, processed), max(total, processed, 1), f"楽曲DB {processed:,}譜面を読込済み")
+    except sqlite3.OperationalError as exc:
+        if _sqlite_is_locked(exc):
+            raise
+        raise ToolError(f"songdata.dbを読み込めません: {exc}") from exc
     except sqlite3.Error as exc:
         raise ToolError(f"songdata.dbを読み込めません: {exc}") from exc
     return by_sha, by_md5
@@ -2708,7 +2854,8 @@ def read_scores(
         return {}
     result: dict[str, dict[str, Any]] = {}
     try:
-        con = sqlite3.connect(f"file:{score_db.as_posix()}?mode=ro", uri=True, timeout=10)
+        con = sqlite3.connect(f"file:{score_db.as_posix()}?mode=ro", uri=True, timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        configure_sqlite_connection(con)
         con.row_factory = sqlite3.Row
         total = int(con.execute("SELECT count(*) FROM score").fetchone()[0])
         cursor = con.execute(
@@ -2966,7 +3113,8 @@ def analyze_bms_file(path: Path) -> dict[str, Any]:
 
 def _analysis_connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=15)
+    con = sqlite3.connect(path, timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+    configure_sqlite_connection(con, tool_owned=True)
     con.row_factory = sqlite3.Row
     con.execute(
         """
@@ -3308,7 +3456,8 @@ def analyze_bms_material_file(path: Path) -> dict[str, Any]:
 
 def _material_connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(path, timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+    configure_sqlite_connection(con, tool_owned=True)
     con.execute(
         """CREATE TABLE IF NOT EXISTS song_material_analysis (
             folder_path TEXT PRIMARY KEY,
@@ -4286,7 +4435,8 @@ def find_material_for_chart(
     columns = "lower(sha256) AS sha256, lower(md5) AS md5, title, artist, level, notes, minbpm, maxbpm, difficulty, mode, favorite, length, path"
     song: dict[str, Any] | None = None
     try:
-        con = sqlite3.connect(f"file:{song_db.as_posix()}?mode=ro", uri=True, timeout=3)
+        con = sqlite3.connect(f"file:{song_db.as_posix()}?mode=ro", uri=True, timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        configure_sqlite_connection(con)
         con.row_factory = sqlite3.Row
         if sha256:
             row = con.execute(f"SELECT {columns} FROM song WHERE lower(sha256)=? LIMIT 1", ((sha256 or "").lower(),)).fetchone()
@@ -5372,8 +5522,8 @@ def build_folder_tree(
 ) -> list[dict[str, Any]]:
     """掛け合わせ済み難易度表をdefault.json直下へ置く。root_nameは旧API互換。
 
-    ランダムコースは専用の子フォルダへ隔離する。これによりbeatorajaが
-    生成済みコース履歴を同じContainerBarへ追記しても、通常のフィルター一覧を汚さない。
+    常設フォルダーではレベル全体のランダムコースは使用せず、
+    利用者設定に応じてフィルター結果ごとのランダムコースだけを生成できる。
     """
     profile_order: list[str] = []
     profile_nodes: dict[str, dict[str, Any]] = {}
@@ -5568,7 +5718,8 @@ _PUBLISHED_ANALYSIS_COLUMNS: tuple[str, ...] = (
     "d2", "d10", "d20", "avg_density", "last_kill", "recovery_sec", "total_notes",
     "chart_seconds", "is_dp",
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
-    "tail_grid_bpm", "tail_chord", "tail_sub", "practice_low",
+    "tail_grid_bpm", "tail_chord", "tail_sub",
+    "randa_33_rate", "randa_42_rate", "randa_51_rate", "practice_low",
 )
 
 
@@ -5646,6 +5797,9 @@ def _create_support_tables(con: sqlite3.Connection) -> None:
             tail_grid_bpm REAL,
             tail_chord REAL,
             tail_sub REAL,
+            randa_33_rate REAL,
+            randa_42_rate REAL,
+            randa_51_rate REAL,
             practice_low INTEGER
         );
 
@@ -5682,6 +5836,7 @@ def _create_support_tables(con: sqlite3.Connection) -> None:
     )
 
 
+@serialized_songdata_access
 def ensure_initial_songdata_backup(
     song_db: Path,
     backup_dir: Path,
@@ -5706,8 +5861,8 @@ def ensure_initial_songdata_backup(
     source_con: sqlite3.Connection | None = None
     backup_con: sqlite3.Connection | None = None
     try:
-        source_con = sqlite3.connect(str(song_db), timeout=timeout_seconds)
-        source_con.execute(f"PRAGMA busy_timeout={timeout_seconds * 1000}")
+        source_con = sqlite3.connect(str(song_db), timeout=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
+        configure_sqlite_connection(source_con, timeout_seconds=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
         source_check = source_con.execute("PRAGMA quick_check").fetchone()
         if not source_check or str(source_check[0]).lower() != "ok":
             raise ToolError("songdata.dbの整合性確認に失敗したため、書込みを中止しました")
@@ -5730,6 +5885,10 @@ def ensure_initial_songdata_backup(
         }
         atomic_write_json(target.with_suffix(".json"), metadata)
         return target
+    except sqlite3.OperationalError as exc:
+        if _sqlite_is_locked(exc):
+            raise
+        raise ToolError(f"songdata.dbの初回バックアップに失敗しました。\n{exc}") from exc
     except sqlite3.Error as exc:
         raise ToolError(f"songdata.dbの初回バックアップに失敗しました。\n{exc}") from exc
     finally:
@@ -5740,6 +5899,7 @@ def ensure_initial_songdata_backup(
         temp_target.unlink(missing_ok=True)
 
 
+@serialized_songdata_access
 def write_filter_conditions(
     song_db: Path,
     presets: Iterable[Preset],
@@ -5749,8 +5909,8 @@ def write_filter_conditions(
         raise ToolError(f"songdata.db が見つかりません: {song_db}")
     rows = filter_condition_rows(presets)
     try:
-        con = sqlite3.connect(song_db, timeout=timeout_seconds)
-        con.execute(f"PRAGMA busy_timeout={timeout_seconds * 1000}")
+        con = sqlite3.connect(song_db, timeout=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
+        configure_sqlite_connection(con, timeout_seconds=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
         _create_support_tables(con)
         con.execute("BEGIN IMMEDIATE")
         con.execute("CREATE TEMP TABLE bmscf_condition_stage(condition_id TEXT PRIMARY KEY, preset_id TEXT, enabled INTEGER, value_text TEXT, value_num REAL) WITHOUT ROWID")
@@ -5760,6 +5920,15 @@ def write_filter_conditions(
         con.commit()
         con.close()
         return len(rows)
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()  # type: ignore[name-defined]
+            con.close()  # type: ignore[name-defined]
+        except Exception:
+            pass
+        if _sqlite_is_locked(exc):
+            raise
+        raise ToolError(f"フィルター条件の同期に失敗しました。\n{exc}") from exc
     except sqlite3.Error as exc:
         try:
             con.rollback()  # type: ignore[name-defined]
@@ -5769,6 +5938,7 @@ def write_filter_conditions(
         raise ToolError(f"フィルター条件の同期に失敗しました。\n{exc}") from exc
 
 
+@serialized_songdata_access
 def write_membership_db(
     song_db: Path,
     rows: list[tuple[str, str, str]],
@@ -5784,8 +5954,8 @@ def write_membership_db(
     try:
         if progress:
             progress(0, 7, "songdata.dbへの書込み準備")
-        con = sqlite3.connect(song_db, timeout=timeout_seconds)
-        con.execute(f"PRAGMA busy_timeout={timeout_seconds * 1000}")
+        con = sqlite3.connect(song_db, timeout=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
+        configure_sqlite_connection(con, timeout_seconds=max(timeout_seconds, SQLITE_BUSY_TIMEOUT_SECONDS))
         _create_support_tables(con)
         con.execute("BEGIN IMMEDIATE")
         con.execute(
@@ -5861,6 +6031,18 @@ def write_membership_db(
         con.close()
         if progress:
             progress(7, 7, "構成DBの書込み完了")
+    except sqlite3.OperationalError as exc:
+        try:
+            con.rollback()  # type: ignore[name-defined]
+            con.close()  # type: ignore[name-defined]
+        except Exception:
+            pass
+        if _sqlite_is_locked(exc):
+            raise
+        raise ToolError(
+            "songdata.dbへの所属情報書込みに失敗しました。\n"
+            f"{exc}"
+        ) from exc
     except sqlite3.Error as exc:
         try:
             con.rollback()  # type: ignore[name-defined]
@@ -5869,7 +6051,6 @@ def write_membership_db(
             pass
         raise ToolError(
             "songdata.dbへの所属情報書込みに失敗しました。\n"
-            "beatorajaがDB更新中の場合は数秒後に再試行してください。\n"
             f"{exc}"
         ) from exc
 
@@ -6048,7 +6229,8 @@ def generate_all(
         roots = build_folder_tree(
             views, settings.root_folder_name,
             progress=lambda c, t, m: reporter.update("json", c, max(t * 2, 1), m),
-            random_course_enabled=settings.random_course_enabled,
+            # レベル全体のコースは作らず、フィルター結果コースだけ設定に従う。
+            random_course_enabled=False,
             random_course_filter_enabled=settings.random_course_filter_enabled,
             random_course_stages=settings.random_course_stages,
             random_course_distinct=settings.random_course_distinct,

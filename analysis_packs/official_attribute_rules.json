@@ -5,7 +5,7 @@
   "name": "標準譜面傾向分類ルール",
   "pack_version": "1.2.0",
   "feature_schema_version": 5,
-  "description": "st3検証を反映した16分乱打・腕ガチ・指ガチ微縦連・ディレイの標準分類ルール。",
+  "description": "16分乱打・腕ガチ・指ガチ微縦連・ディレイなどを判定する標準分類ルール。",
   "primary_rule_order": [
     "ude_thick_repeat",
     "yubi_micro",

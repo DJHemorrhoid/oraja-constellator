@@ -1,0 +1,2838 @@
+{
+  "schema_version": 1,
+  "registry_version": "2026.07.31.1",
+  "description": "BMS難易度表を横断してレベル順序・換算根拠を扱うためのオフライン同梱レジストリ。換算は幅を持つ場合があり、完全な同一難度を保証しない。",
+  "same_number_families": [
+    {
+      "id": "sl",
+      "label": "sl系（発狂★1〜★19相当）",
+      "canonical_table_id": "satellite",
+      "level_prefixes": [
+        "sl",
+        "Ude",
+        "乱打",
+        "微縦連",
+        "///"
+      ],
+      "table_terms": [
+        "Satellite",
+        "ウーデオシ",
+        "Ude",
+        "16分乱打",
+        "乱打",
+        "微縦連",
+        "///"
+      ],
+      "note": "sl / Ude / 乱打 / 微縦連 / /// の0〜12を同番号系列として扱う。"
+    },
+    {
+      "id": "st",
+      "label": "st系（発狂★20〜★25以降相当）",
+      "canonical_table_id": "stella",
+      "level_prefixes": [
+        "st",
+        "腕",
+        "dl",
+        "重発狂",
+        "連打複合"
+      ],
+      "table_terms": [
+        "Stella",
+        "腕押し小学校",
+        "腕ガチ",
+        "腕押し",
+        "Delay小学校",
+        "Delay joy",
+        "ディレイjoy",
+        "重発狂",
+        "連打複合"
+      ],
+      "note": "st / 腕 / dl / 重発狂 / 連打複合 の0〜12を同番号系列として扱う。"
+    }
+  ],
+  "canonical_axis": {
+    "id": "bms_clear_progression_v1",
+    "basis": "主にGROOVE/EASYクリア基準の公開対応表を順序化した離散軸。隣接番号の距離が常に同じ技能差を意味するものではない。",
+    "points": [
+      {
+        "position": 1,
+        "label": "☆1 / ▽1 / sr1"
+      },
+      {
+        "position": 2,
+        "label": "☆2 / ▽2 / sr2"
+      },
+      {
+        "position": 3,
+        "label": "☆3 / ▽3"
+      },
+      {
+        "position": 4,
+        "label": "☆4 / ▽4 / sr3"
+      },
+      {
+        "position": 5,
+        "label": "☆5 / ▽5"
+      },
+      {
+        "position": 6,
+        "label": "☆6 / ▽6 / sr4"
+      },
+      {
+        "position": 7,
+        "label": "☆7 / ▽7 / sr5"
+      },
+      {
+        "position": 8,
+        "label": "sr6"
+      },
+      {
+        "position": 9,
+        "label": "☆8 / ▽8"
+      },
+      {
+        "position": 10,
+        "label": "sr7"
+      },
+      {
+        "position": 11,
+        "label": "☆9 / ▽9 / sr8"
+      },
+      {
+        "position": 12,
+        "label": "sr9"
+      },
+      {
+        "position": 13,
+        "label": "☆10 / ▽10"
+      },
+      {
+        "position": 14,
+        "label": "sr10"
+      },
+      {
+        "position": 15,
+        "label": "sr11"
+      },
+      {
+        "position": 16,
+        "label": "☆11 / ▽11"
+      },
+      {
+        "position": 17,
+        "label": "▽11+ / ▼0- / sr12"
+      },
+      {
+        "position": 18,
+        "label": "☆12 / ▽12- / ▼0 / sl0"
+      },
+      {
+        "position": 19,
+        "label": "▽12 / ★1 / ▼1 / sl1"
+      },
+      {
+        "position": 20,
+        "label": "▽12+ / ★2 / ▼2 / sl2"
+      },
+      {
+        "position": 21,
+        "label": "★3 / ▼3"
+      },
+      {
+        "position": 22,
+        "label": "★4 / ▼4 / sl3"
+      },
+      {
+        "position": 23,
+        "label": "★5 / ▼5"
+      },
+      {
+        "position": 24,
+        "label": "★6 / ▼6 / sl4"
+      },
+      {
+        "position": 25,
+        "label": "★7 / ▼7"
+      },
+      {
+        "position": 26,
+        "label": "★8 / ▼8 / sl5"
+      },
+      {
+        "position": 27,
+        "label": "★9 / ▼9"
+      },
+      {
+        "position": 28,
+        "label": "★10 / ▼10 / sl6"
+      },
+      {
+        "position": 29,
+        "label": "★11 / ▼11 / sl7"
+      },
+      {
+        "position": 30,
+        "label": "★12 / ▼12"
+      },
+      {
+        "position": 31,
+        "label": "★13 / ▼13 / sl8"
+      },
+      {
+        "position": 32,
+        "label": "★14 / ▼14"
+      },
+      {
+        "position": 33,
+        "label": "★15 / ▼15 / sl9"
+      },
+      {
+        "position": 34,
+        "label": "★16 / ▼16 / sl10"
+      },
+      {
+        "position": 35,
+        "label": "★17 / ▼17 / sl11"
+      },
+      {
+        "position": 36,
+        "label": "★18 / ▼18"
+      },
+      {
+        "position": 37,
+        "label": "★19 / ▼19 / sl12 / st0"
+      },
+      {
+        "position": 38,
+        "label": "★20 / ▼20 / ★★0"
+      },
+      {
+        "position": 39,
+        "label": "★21 / ▼21 / ★★1 / st1"
+      },
+      {
+        "position": 40,
+        "label": "★22 / ▼22 / ★★2 / st2"
+      },
+      {
+        "position": 41,
+        "label": "★23 / ▼23 / ★★3 / st3"
+      },
+      {
+        "position": 42,
+        "label": "★24 / ▼24 / ★★4 / st4"
+      },
+      {
+        "position": 43,
+        "label": "st5"
+      },
+      {
+        "position": 44,
+        "label": "★25 / ★★5 / st6"
+      },
+      {
+        "position": 45,
+        "label": "st7"
+      },
+      {
+        "position": 46,
+        "label": "st8"
+      },
+      {
+        "position": 47,
+        "label": "★★6 / st9"
+      },
+      {
+        "position": 48,
+        "label": "st10"
+      },
+      {
+        "position": 49,
+        "label": "★★7下位 / st11"
+      },
+      {
+        "position": 50,
+        "label": "★★7上位 / st12"
+      },
+      {
+        "position": 51,
+        "label": "dy8"
+      },
+      {
+        "position": 52,
+        "label": "dy9"
+      },
+      {
+        "position": 53,
+        "label": "dy10"
+      },
+      {
+        "position": 54,
+        "label": "★★8"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "id": "bms_progress_correspondence_2026",
+      "title": "BMS攻略ガイド@wiki 難易度表対応表",
+      "url": "https://w.atwiki.jp/bms_progress/pages/2202.html",
+      "kind": "community_reference",
+      "checked_at": "2026-07-29",
+      "note": "sr、▽、★、▼、★★、sl/so、st/snの対応行を収録。厳密な同一難度ではなく目安。"
+    },
+    {
+      "id": "bms_progress_tables_2026",
+      "title": "BMS攻略ガイド@wiki 主な難易度表まとめ",
+      "url": "https://w.atwiki.jp/bms_progress/pages/4471.html",
+      "kind": "community_reference",
+      "checked_at": "2026-07-29",
+      "note": "2026年時点の主要表、記号、現行レベル範囲を確認。"
+    },
+    {
+      "id": "second_normal_official",
+      "title": "第2通常難易度表 概要",
+      "url": "https://bmsnormal2.syuriken.jp/about.html",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "▽1〜▽12+、IIDX/★/▼/★★との位置付けを確認。"
+    },
+    {
+      "id": "new_generation_official",
+      "title": "NEW GENERATION About",
+      "url": "https://rattoto10.jounin.jp/about.html",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "▽、▼、★、★★、sl、stの対応表を確認。"
+    },
+    {
+      "id": "genocide_official",
+      "title": "GENOCIDE 難易度表について",
+      "url": "https://bms.ms/~lobsak/genocide/about.html",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "GENOCIDE通常・発狂難易度表の概要と査定基準を確認。"
+    },
+    {
+      "id": "dystopia_official",
+      "title": "Dystopia難易度表",
+      "url": "https://monibms.github.io/Dystopia/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "dy0=st5～dy7=st12。dy8～dy10は具体的なst換算不明だが、表内ではdy7より上に順序付けられる。"
+    },
+    {
+      "id": "modern_collection_official",
+      "title": "BMS現代発狂譜面寄せ集め",
+      "url": "https://potechang.github.io/like_st/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "2024/10以降公開、st0以上相当、EASY基準の表であることを確認。"
+    },
+    {
+      "id": "solomon_official",
+      "title": "Solomon難易度表",
+      "url": "https://mplwtch.github.io/Solomon/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "✡15〜28の★/★★/st換算範囲を確認。"
+    },
+    {
+      "id": "recommended_tables_note_2026",
+      "title": "【2026年版】発狂BMSオススメの難易度表",
+      "url": "https://note.com/mplwtch/n/n7e73f948aeb0",
+      "kind": "curated_article",
+      "checked_at": "2026-07-29",
+      "note": "主要総合表と、人気・現役の個人差分作者表6件の対象選定に使用。"
+    },
+    {
+      "id": "potechang_official",
+      "title": "ポテチャグjoy",
+      "url": "https://potechang.github.io/potechang_joy/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "pt-2=sl0〜6、pt-1=sl7〜12、pt0以降はst基準。"
+    },
+    {
+      "id": "iy_official",
+      "title": "IBARAGI_YOSHIMI ChartTable",
+      "url": "https://siimamu.github.io/IY-ChartTable/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "IY0=st0、難易度表記はStella基準。"
+    },
+    {
+      "id": "snn_official",
+      "title": "SNN's chart",
+      "url": "https://4s95.github.io/snnschart/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "scN=stN。scN?は特殊・超高難度系として別扱い。"
+    },
+    {
+      "id": "pipineko_curated_anchor",
+      "title": "PiPiNeko難易度アンカー（紹介記事）",
+      "url": "https://note.com/mplwtch/n/n7e73f948aeb0",
+      "kind": "curated_article",
+      "checked_at": "2026-07-29",
+      "note": "Py7=★★7/st12というアンカーのみ確認。その他は未確定。"
+    },
+    {
+      "id": "1mi_official",
+      "title": "1mi差分",
+      "url": "https://mi1-bm.github.io/1mi/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "mi-1はおよそsl12、mi0〜12はst0〜12。"
+    },
+    {
+      "id": "witchart_official",
+      "title": "Witchart",
+      "url": "https://mplwtch.github.io/witchart/",
+      "kind": "official",
+      "checked_at": "2026-07-29",
+      "note": "魔st0〜20の順序を確認。公開された共通換算は見つからないため未換算。"
+    }
+  ],
+  "tables": [
+    {
+      "id": "starlight",
+      "name": "Starlight",
+      "aliases": [],
+      "symbols": [
+        "sr"
+      ],
+      "url_patterns": [
+        "stellabms.xyz/sr/"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "clear/easy-oriented community correspondence",
+        "mode": "7KEYS",
+        "options": "table dependent"
+      },
+      "level_order": [
+        "sr1",
+        "sr2",
+        "sr3",
+        "sr4",
+        "sr5",
+        "sr6",
+        "sr7",
+        "sr8",
+        "sr9",
+        "sr10",
+        "sr11",
+        "sr12"
+      ],
+      "mappings": [
+        {
+          "level": "sr1",
+          "axis_min": 1,
+          "axis_max": 1,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr2",
+          "axis_min": 2,
+          "axis_max": 2,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr3",
+          "axis_min": 4,
+          "axis_max": 4,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr4",
+          "axis_min": 6,
+          "axis_max": 6,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr5",
+          "axis_min": 7,
+          "axis_max": 7,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr6",
+          "axis_min": 8,
+          "axis_max": 8,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr7",
+          "axis_min": 10,
+          "axis_max": 10,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr8",
+          "axis_min": 11,
+          "axis_max": 11,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr9",
+          "axis_min": 12,
+          "axis_max": 12,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr10",
+          "axis_min": 14,
+          "axis_max": 14,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr11",
+          "axis_min": 15,
+          "axis_max": 15,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        },
+        {
+          "level": "sr12",
+          "axis_min": 17,
+          "axis_max": 17,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "bms_progress_tables_2026"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "bms_progress_correspondence_2026",
+        "bms_progress_tables_2026"
+      ],
+      "notes": [
+        "2026-05-15新設の現行Starlightを対象。旧Starlight(sr0〜13)は別世代として扱う。"
+      ]
+    },
+    {
+      "id": "second_normal",
+      "name": "第2通常難易度表 / NEW GENERATION通常",
+      "aliases": [
+        "NEW GENERATION通常",
+        "BMS第2通常難易度表"
+      ],
+      "symbols": [
+        "▽"
+      ],
+      "url_patterns": [
+        "bmsnormal2.syuriken.jp",
+        "rattoto10.jounin.jp"
+      ],
+      "status": "stopped",
+      "basis": {
+        "gauge": "GROOVE/normal clear",
+        "mode": "7KEYS",
+        "options": "正規・ミラー（通常表）"
+      },
+      "level_order": [
+        "▽1",
+        "▽2",
+        "▽3",
+        "▽4",
+        "▽5",
+        "▽6",
+        "▽7",
+        "▽8",
+        "▽9",
+        "▽10",
+        "▽11",
+        "▽11+",
+        "▽12-",
+        "▽12",
+        "▽12+",
+        "▽？"
+      ],
+      "mappings": [
+        {
+          "level": "▽1",
+          "axis_min": 1,
+          "axis_max": 1,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽2",
+          "axis_min": 2,
+          "axis_max": 2,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽3",
+          "axis_min": 3,
+          "axis_max": 3,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽4",
+          "axis_min": 4,
+          "axis_max": 4,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽5",
+          "axis_min": 5,
+          "axis_max": 5,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽6",
+          "axis_min": 6,
+          "axis_max": 6,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽7",
+          "axis_min": 7,
+          "axis_max": 7,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽8",
+          "axis_min": 9,
+          "axis_max": 9,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽9",
+          "axis_min": 11,
+          "axis_max": 11,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽10",
+          "axis_min": 13,
+          "axis_max": 13,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽11",
+          "axis_min": 16,
+          "axis_max": 16,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official"
+          ]
+        },
+        {
+          "level": "▽11+",
+          "axis_min": 17,
+          "axis_max": 17,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "▽12-",
+          "axis_min": 18,
+          "axis_max": 18,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "▽12",
+          "axis_min": 19,
+          "axis_max": 19,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "▽12+",
+          "axis_min": 20,
+          "axis_max": 20,
+          "confidence": "official",
+          "source_ids": [
+            "second_normal_official",
+            "new_generation_official"
+          ]
+        }
+      ],
+      "special_levels": [
+        "▽？"
+      ],
+      "source_ids": [
+        "second_normal_official",
+        "new_generation_official"
+      ],
+      "notes": []
+    },
+    {
+      "id": "satellite",
+      "name": "Satellite",
+      "aliases": [],
+      "symbols": [
+        "sl"
+      ],
+      "url_patterns": [
+        "stellabms.xyz/sl/"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "EASY-oriented correspondence",
+        "mode": "7KEYS",
+        "options": "table dependent"
+      },
+      "level_order": [
+        "sl0",
+        "sl1",
+        "sl2",
+        "sl3",
+        "sl4",
+        "sl5",
+        "sl6",
+        "sl7",
+        "sl8",
+        "sl9",
+        "sl10",
+        "sl11",
+        "sl12"
+      ],
+      "mappings": [
+        {
+          "level": "sl0",
+          "axis_min": 18,
+          "axis_max": 18,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl1",
+          "axis_min": 19,
+          "axis_max": 19,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl2",
+          "axis_min": 20,
+          "axis_max": 20,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl3",
+          "axis_min": 22,
+          "axis_max": 22,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl4",
+          "axis_min": 24,
+          "axis_max": 24,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl5",
+          "axis_min": 26,
+          "axis_max": 26,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl6",
+          "axis_min": 28,
+          "axis_max": 28,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl7",
+          "axis_min": 29,
+          "axis_max": 29,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl8",
+          "axis_min": 31,
+          "axis_max": 31,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl9",
+          "axis_min": 33,
+          "axis_max": 33,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl10",
+          "axis_min": 34,
+          "axis_max": 34,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl11",
+          "axis_min": 35,
+          "axis_max": 35,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "sl12",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "bms_progress_correspondence_2026",
+        "new_generation_official",
+        "bms_progress_tables_2026"
+      ],
+      "notes": [],
+      "same_number_family": "sl"
+    },
+    {
+      "id": "stella",
+      "name": "Stella",
+      "aliases": [],
+      "symbols": [
+        "st"
+      ],
+      "url_patterns": [
+        "stellabms.xyz/st/"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "EASY-oriented correspondence",
+        "mode": "7KEYS",
+        "options": "table dependent"
+      },
+      "level_order": [
+        "st0",
+        "st1",
+        "st2",
+        "st3",
+        "st4",
+        "st5",
+        "st6",
+        "st7",
+        "st8",
+        "st9",
+        "st10",
+        "st11",
+        "st12"
+      ],
+      "mappings": [
+        {
+          "level": "st0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "st12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "bms_progress_correspondence_2026",
+        "new_generation_official",
+        "bms_progress_tables_2026"
+      ],
+      "notes": [],
+      "same_number_family": "st"
+    },
+    {
+      "id": "genocide_insane",
+      "name": "GENOCIDE発狂難易度表",
+      "aliases": [
+        "発狂難易度表"
+      ],
+      "symbols": [
+        "★"
+      ],
+      "url_patterns": [
+        "bms.ms/~lobsak/genocide",
+        "dream-pro.info",
+        "genocide"
+      ],
+      "status": "stopped",
+      "basis": {
+        "gauge": "GROOVE/normal clear",
+        "mode": "7KEYS",
+        "options": "正規・ミラー・ランダム等を考慮"
+      },
+      "level_order": [
+        "★1",
+        "★2",
+        "★3",
+        "★4",
+        "★5",
+        "★6",
+        "★7",
+        "★8",
+        "★9",
+        "★10",
+        "★11",
+        "★12",
+        "★13",
+        "★14",
+        "★15",
+        "★16",
+        "★17",
+        "★18",
+        "★19",
+        "★20",
+        "★21",
+        "★22",
+        "★23",
+        "★24",
+        "★25"
+      ],
+      "mappings": [
+        {
+          "level": "★1",
+          "axis_min": 19,
+          "axis_max": 19,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★2",
+          "axis_min": 20,
+          "axis_max": 20,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★3",
+          "axis_min": 21,
+          "axis_max": 21,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★4",
+          "axis_min": 22,
+          "axis_max": 22,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★5",
+          "axis_min": 23,
+          "axis_max": 23,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★6",
+          "axis_min": 24,
+          "axis_max": 24,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★7",
+          "axis_min": 25,
+          "axis_max": 25,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★8",
+          "axis_min": 26,
+          "axis_max": 26,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★9",
+          "axis_min": 27,
+          "axis_max": 27,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★10",
+          "axis_min": 28,
+          "axis_max": 28,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★11",
+          "axis_min": 29,
+          "axis_max": 29,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★12",
+          "axis_min": 30,
+          "axis_max": 30,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★13",
+          "axis_min": 31,
+          "axis_max": 31,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★14",
+          "axis_min": 32,
+          "axis_max": 32,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★15",
+          "axis_min": 33,
+          "axis_max": 33,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★16",
+          "axis_min": 34,
+          "axis_max": 34,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★17",
+          "axis_min": 35,
+          "axis_max": 35,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★18",
+          "axis_min": 36,
+          "axis_max": 36,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★19",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★20",
+          "axis_min": 38,
+          "axis_max": 38,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★21",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★22",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★23",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★24",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        },
+        {
+          "level": "★25",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "high",
+          "source_ids": [
+            "genocide_official",
+            "bms_progress_correspondence_2026"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "genocide_official",
+        "bms_progress_correspondence_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "overjoy",
+      "name": "Overjoy / NEW GENERATION重発狂",
+      "aliases": [],
+      "symbols": [
+        "★★"
+      ],
+      "url_patterns": [
+        "overjoy",
+        "rattoto10.jounin.jp"
+      ],
+      "status": "stopped",
+      "basis": {
+        "gauge": "EASY-oriented correspondence",
+        "mode": "7KEYS",
+        "options": "table dependent"
+      },
+      "level_order": [
+        "★★0",
+        "★★1",
+        "★★2",
+        "★★3",
+        "★★4",
+        "★★5",
+        "★★6",
+        "★★7",
+        "★★8"
+      ],
+      "mappings": [
+        {
+          "level": "★★0",
+          "axis_min": 38,
+          "axis_max": 38,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★5",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★6",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★7",
+          "axis_min": 49,
+          "axis_max": 50,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        },
+        {
+          "level": "★★8",
+          "axis_min": 54,
+          "axis_max": 54,
+          "confidence": "high",
+          "source_ids": [
+            "bms_progress_correspondence_2026",
+            "new_generation_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "bms_progress_correspondence_2026",
+        "new_generation_official"
+      ],
+      "notes": []
+    },
+    {
+      "id": "dystopia",
+      "name": "Dystopia",
+      "aliases": [],
+      "symbols": [
+        "dy"
+      ],
+      "url_patterns": [
+        "monibms.github.io/Dystopia"
+      ],
+      "status": "stopped",
+      "basis": {
+        "gauge": "EASY clear",
+        "mode": "7KEYS",
+        "options": "official table rules"
+      },
+      "level_order": [
+        "dy0",
+        "dy1",
+        "dy2",
+        "dy3",
+        "dy4",
+        "dy5",
+        "dy6",
+        "dy7",
+        "dy8",
+        "dy9",
+        "dy10",
+        "dy？"
+      ],
+      "mappings": [
+        {
+          "level": "dy0",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy1",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy2",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy3",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy4",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy5",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy6",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy7",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "dystopia_official"
+          ]
+        },
+        {
+          "level": "dy8",
+          "axis_min": 51,
+          "axis_max": 51,
+          "confidence": "heuristic",
+          "usable_for_gap_detection": true,
+          "source_ids": [
+            "dystopia_official"
+          ],
+          "note": "st換算値ではなく、Dystopia表内のレベル順序のみを共通軸へ反映。"
+        },
+        {
+          "level": "dy9",
+          "axis_min": 52,
+          "axis_max": 52,
+          "confidence": "heuristic",
+          "usable_for_gap_detection": true,
+          "source_ids": [
+            "dystopia_official"
+          ],
+          "note": "st換算値ではなく、Dystopia表内のレベル順序のみを共通軸へ反映。"
+        },
+        {
+          "level": "dy10",
+          "axis_min": 53,
+          "axis_max": 53,
+          "confidence": "heuristic",
+          "usable_for_gap_detection": true,
+          "source_ids": [
+            "dystopia_official"
+          ],
+          "note": "st換算値ではなく、Dystopia表内のレベル順序のみを共通軸へ反映。"
+        }
+      ],
+      "special_levels": [
+        "dy？"
+      ],
+      "source_ids": [
+        "dystopia_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": [
+        "dy0=st5～dy7=st12。dy8～dy10はst換算を断定せず、表内順序だけを共通軸へ追加。"
+      ]
+    },
+    {
+      "id": "modern_collection",
+      "name": "BMS現代発狂譜面寄せ集め",
+      "aliases": [],
+      "symbols": [
+        "集"
+      ],
+      "url_patterns": [
+        "potechang.github.io/like_st"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "EASY clear",
+        "mode": "7KEYS",
+        "options": "正統派系譜面を中心"
+      },
+      "level_order": [
+        "集0",
+        "集1",
+        "集2",
+        "集3",
+        "集4",
+        "集5",
+        "集6",
+        "集7",
+        "集8",
+        "集9",
+        "集10",
+        "集11",
+        "集12"
+      ],
+      "mappings": [
+        {
+          "level": "集0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        },
+        {
+          "level": "集12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "heuristic",
+          "source_ids": [
+            "modern_collection_official",
+            "bms_progress_tables_2026"
+          ],
+          "note": "番号をStella同番号として扱う暫定換算。公式ページはst0以上相当のみ明示。",
+          "usable_for_gap_detection": false
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "modern_collection_official",
+        "recommended_tables_note_2026",
+        "bms_progress_tables_2026"
+      ],
+      "notes": [
+        "番号一致換算は暫定。難度空白の自動判定には初期状態で使用しない。"
+      ]
+    },
+    {
+      "id": "solomon",
+      "name": "Solomon",
+      "aliases": [],
+      "symbols": [
+        "✡"
+      ],
+      "url_patterns": [
+        "mplwtch.github.io/Solomon"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "EASY基準、HARD難度が高い場合は引き上げ",
+        "mode": "7KEYS",
+        "options": "地力・癖混合"
+      },
+      "level_order": [
+        "✡15",
+        "✡16",
+        "✡17",
+        "✡18",
+        "✡19",
+        "✡20",
+        "✡21",
+        "✡22",
+        "✡23",
+        "✡24",
+        "✡25",
+        "✡26",
+        "✡27",
+        "✡28"
+      ],
+      "mappings": [
+        {
+          "level": "✡15",
+          "axis_min": 28,
+          "axis_max": 33,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡16",
+          "axis_min": 34,
+          "axis_max": 34,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡17",
+          "axis_min": 35,
+          "axis_max": 35,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡18",
+          "axis_min": 36,
+          "axis_max": 36,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡19",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡20",
+          "axis_min": 38,
+          "axis_max": 38,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡21",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡22",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡23",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡24",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡25",
+          "axis_min": 44,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡26",
+          "axis_min": 46,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡27",
+          "axis_min": 47,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        },
+        {
+          "level": "✡28",
+          "axis_min": 49,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "solomon_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "solomon_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "potechang_joy",
+      "name": "ポテチャグjoy",
+      "aliases": [],
+      "symbols": [
+        "pt"
+      ],
+      "url_patterns": [
+        "potechang.github.io/potechang_joy"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "作者表",
+        "mode": "7KEYS",
+        "options": "公式記載のsl/st換算"
+      },
+      "level_order": [
+        "pt-2",
+        "pt-1",
+        "pt0",
+        "pt1",
+        "pt2",
+        "pt3",
+        "pt4",
+        "pt5",
+        "pt6",
+        "pt7",
+        "pt8",
+        "pt9",
+        "pt10",
+        "pt11",
+        "pt12"
+      ],
+      "mappings": [
+        {
+          "level": "pt-2",
+          "axis_min": 18,
+          "axis_max": 28,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt-1",
+          "axis_min": 29,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        },
+        {
+          "level": "pt12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "potechang_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "potechang_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "iy_chart",
+      "name": "IBARAGI_YOSHIMI ChartTable",
+      "aliases": [],
+      "symbols": [
+        "IY"
+      ],
+      "url_patterns": [
+        "siimamu.github.io/IY-ChartTable"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "Stella基準",
+        "mode": "7KEYS",
+        "options": "作者表"
+      },
+      "level_order": [
+        "IY0",
+        "IY1",
+        "IY2",
+        "IY3",
+        "IY4",
+        "IY5",
+        "IY6",
+        "IY7",
+        "IY8",
+        "IY9",
+        "IY10",
+        "IY11",
+        "IY12",
+        "IY★★"
+      ],
+      "mappings": [
+        {
+          "level": "IY0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        },
+        {
+          "level": "IY12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "iy_official"
+          ]
+        }
+      ],
+      "special_levels": [
+        "IY★★"
+      ],
+      "source_ids": [
+        "iy_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "snn_chart",
+      "name": "SNN's chart",
+      "aliases": [],
+      "symbols": [
+        "sc"
+      ],
+      "url_patterns": [
+        "4s95.github.io/snnschart"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "Stella基準",
+        "mode": "7KEYS",
+        "options": "作者表"
+      },
+      "level_order": [
+        "sc0",
+        "sc1",
+        "sc2",
+        "sc3",
+        "sc4",
+        "sc5",
+        "sc6",
+        "sc7",
+        "sc8",
+        "sc9",
+        "sc10",
+        "sc11",
+        "sc12",
+        "sc0?",
+        "sc1?",
+        "sc2?",
+        "sc3?",
+        "sc4?",
+        "sc5?",
+        "sc6?",
+        "sc7?",
+        "sc8?",
+        "sc9?",
+        "sc10?",
+        "sc11?",
+        "sc12?"
+      ],
+      "mappings": [
+        {
+          "level": "sc0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        },
+        {
+          "level": "sc12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "snn_official"
+          ]
+        }
+      ],
+      "special_levels": [
+        "sc0?",
+        "sc1?",
+        "sc2?",
+        "sc3?",
+        "sc4?",
+        "sc5?",
+        "sc6?",
+        "sc7?",
+        "sc8?",
+        "sc9?",
+        "sc10?",
+        "sc11?",
+        "sc12?"
+      ],
+      "source_ids": [
+        "snn_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "pipineko_chart",
+      "name": "PiPiNeko個人難易度表",
+      "aliases": [],
+      "symbols": [
+        "Py"
+      ],
+      "url_patterns": [
+        "ppnkbms.web.fc2.com/pipitable"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "作者表",
+        "mode": "7KEYS",
+        "options": "高難度中心"
+      },
+      "level_order": [
+        "Py0",
+        "Py1",
+        "Py2",
+        "Py3",
+        "Py4",
+        "Py5",
+        "Py6",
+        "Py7"
+      ],
+      "mappings": [
+        {
+          "level": "Py7",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "medium",
+          "source_ids": [
+            "pipineko_curated_anchor"
+          ],
+          "note": "紹介記事でPy7=★★7/st12と明記。"
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "pipineko_curated_anchor",
+        "recommended_tables_note_2026"
+      ],
+      "notes": [
+        "Py7以外は公開された換算根拠を確認できていないため未設定。"
+      ]
+    },
+    {
+      "id": "1mi_chart",
+      "name": "1mi差分",
+      "aliases": [],
+      "symbols": [
+        "mi"
+      ],
+      "url_patterns": [
+        "mi1-bm.github.io/1mi"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "Stella基準",
+        "mode": "7KEYS",
+        "options": "作者表"
+      },
+      "level_order": [
+        "mi-1",
+        "mi0",
+        "mi1",
+        "mi2",
+        "mi3",
+        "mi4",
+        "mi5",
+        "mi6",
+        "mi7",
+        "mi8",
+        "mi9",
+        "mi10",
+        "mi11",
+        "mi12"
+      ],
+      "mappings": [
+        {
+          "level": "mi-1",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ],
+          "note": "公式記載は「~sl12」の近似。"
+        },
+        {
+          "level": "mi0",
+          "axis_min": 37,
+          "axis_max": 37,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi1",
+          "axis_min": 39,
+          "axis_max": 39,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi2",
+          "axis_min": 40,
+          "axis_max": 40,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi3",
+          "axis_min": 41,
+          "axis_max": 41,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi4",
+          "axis_min": 42,
+          "axis_max": 42,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi5",
+          "axis_min": 43,
+          "axis_max": 43,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi6",
+          "axis_min": 44,
+          "axis_max": 44,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi7",
+          "axis_min": 45,
+          "axis_max": 45,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi8",
+          "axis_min": 46,
+          "axis_max": 46,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi9",
+          "axis_min": 47,
+          "axis_max": 47,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi10",
+          "axis_min": 48,
+          "axis_max": 48,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi11",
+          "axis_min": 49,
+          "axis_max": 49,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        },
+        {
+          "level": "mi12",
+          "axis_min": 50,
+          "axis_max": 50,
+          "confidence": "official",
+          "source_ids": [
+            "1mi_official"
+          ]
+        }
+      ],
+      "special_levels": [],
+      "source_ids": [
+        "1mi_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": []
+    },
+    {
+      "id": "witchart",
+      "name": "Witchart",
+      "aliases": [],
+      "symbols": [
+        "魔st"
+      ],
+      "url_patterns": [
+        "mplwtch.github.io/witchart"
+      ],
+      "status": "active",
+      "basis": {
+        "gauge": "作者表",
+        "mode": "7KEYS",
+        "options": "公開換算なし"
+      },
+      "level_order": [
+        "魔st0",
+        "魔st1",
+        "魔st2",
+        "魔st3",
+        "魔st4",
+        "魔st5",
+        "魔st6",
+        "魔st7",
+        "魔st8",
+        "魔st9",
+        "魔st10",
+        "魔st11",
+        "魔st12",
+        "魔st13",
+        "魔st14",
+        "魔st15",
+        "魔st16",
+        "魔st17",
+        "魔st18",
+        "魔st19",
+        "魔st20"
+      ],
+      "mappings": [],
+      "special_levels": [],
+      "source_ids": [
+        "witchart_official",
+        "recommended_tables_note_2026"
+      ],
+      "notes": [
+        "魔st0〜20の順序は保持するが、他表との共通軸換算は根拠不足のため未設定。"
+      ]
+    }
+  ],
+  "last_verified": "2026-07-30",
+  "confidence_levels": {
+    "official": "表管理者・公式ページが明示",
+    "high": "複数表の対応資料・公式比較表に基づく",
+    "medium": "信頼できる紹介記事・単一アンカー",
+    "heuristic": "表の説明・番号体系からの暫定推定",
+    "unknown": "換算根拠なし"
+  },
+  "gap_detection_policy": {
+    "default_min_confidence": "medium",
+    "exclude_if_usable_for_gap_detection_false": true,
+    "range_comparison": "範囲同士が重なる場合は同等候補として扱い、上下を断定しない",
+    "unknown_level_policy": "同一表内のlevel_orderだけで前後関係を保持し、他表との上下比較には使わない"
+  }
+}

@@ -57,7 +57,11 @@ def apply_update(root: Path, zip_path: Path) -> None:
         if not (payload / "python" / "launch_app.py").is_file():
             raise RuntimeError("更新ZIPに起動ファイルがありません")
 
-        for name in ("start_oraja_constellator.bat", "README.txt"):
+        root_files = (
+            "start_oraja_constellator.bat",
+            "README.txt",
+        )
+        for name in root_files:
             current = root / name
             if current.exists():
                 shutil.copy2(current, backup_root / name)
@@ -70,7 +74,7 @@ def apply_update(root: Path, zip_path: Path) -> None:
             source = payload / name
             if source.exists():
                 copy_tree_replace(source, root / name)
-        for name in ("start_oraja_constellator.bat", "README.txt"):
+        for name in root_files:
             source = payload / name
             if source.is_file():
                 shutil.copy2(source, root / name)
@@ -94,6 +98,7 @@ def apply_update(root: Path, zip_path: Path) -> None:
             "launch_app.py", "startup_check.py", "oraja_constellator.py", "bms_filter_folder_tool.py", "core.py",
             "attr_core.py", "attribute_rule_pack.py", "requirements.txt", "diagnose_startup.bat",
             "CHANGELOG.txt",
+            "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE",
         ]
         for name in obsolete:
             path = root / name

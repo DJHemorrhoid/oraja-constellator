@@ -1,10 +1,10 @@
-"""譜面属性解析モジュール (v0.9.1)
+"""BMS譜面の属性・配置特徴を解析するモジュール。
 
-BMS譜面を実時間ベースで解析し、練習属性(16分乱打・腕ガチ・指ガチ微縦連・
-ディレイ・中速厚め)を判定する。判定基準はプレイヤーのラベル付き教師データ
-108譜面で検証済み(一致率92.6%)。詳細は docs/属性解析仕様.md を参照。
+実時間ベースのノーツ配置から、16分乱打・腕ガチ・指ガチ微縦連・ディレイなどの
+練習傾向と、乱打の3-3 / 4-2系 / 5-1系を含む数値特徴を算出する。
+判定ルールは analysis_packs/official_attribute_rules.json から読み込む。
 
-このモジュールは標準ライブラリのみに依存し、単体でも利用できる。
+このモジュールは標準ライブラリのみに依存する。
 """
 from __future__ import annotations
 
@@ -22,7 +22,20 @@ from attribute_rule_pack import (
     reload_active_rule_pack,
 )
 
-ATTR_ANALYSIS_VERSION = 5  # 特徴量形式はv5のまま。分類ルール変更はルールハッシュで再分類する
+
+def _connect_private_db(path: Path) -> sqlite3.Connection:
+    """Connection policy for tool-owned analysis/history databases."""
+    con = sqlite3.connect(path, timeout=30)
+    con.execute("PRAGMA busy_timeout=30000")
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.Error:
+        pass
+    return con
+
+
+ATTR_ANALYSIS_VERSION = 6  # 乱打形状(3-3 / 4-2系 / 5-1系)を含む特徴量スキーマ
 
 # 属性コード: bmscf_chart_analysis.attr / attr2 に格納する整数値。
 # 0 は「判定保留」(どの属性にも十分該当しない)を表す。
@@ -71,6 +84,7 @@ ATTR_NUMERIC_COLUMNS: tuple[str, ...] = (
     "last_kill", "recovery_sec", "chart_seconds",
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
     "tail_grid_bpm", "tail_chord", "tail_sub",
+    "randa_33_rate", "randa_42_rate", "randa_51_rate",
 )
 ATTR_INT_COLUMNS: tuple[str, ...] = ("attr", "attr2", "attr_sub", "practice_low", "total_notes", "is_dp")
 ATTR_REAL_EXTRA: tuple[str, ...] = ("attr_conf",)
@@ -283,6 +297,68 @@ def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
 
 def _clip(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return max(low, min(high, value))
+
+
+def _randa_shape_rates(
+    rows: list[tuple[float, list[int]]],
+    grid: float,
+    *,
+    is_dp: bool = False,
+) -> dict[str, float]:
+    """16分隣接行から3-3 / 4-2系 / 5-1系の出現率を返す。
+
+    7鍵SPを対象に、隣接する16分行がほぼgrid間隔で、かつ同一レーンを
+    共有しない(縦連にならない)場合だけ判定する。
+
+    - 3-3系: 3 + 3
+    - 4-2系: 4 + 2、4 + 3
+    - 5-1系: 5 + 1、5 + 2、6 + 1
+
+    3-2など合計5鍵以下の疎な配置は意図的に対象外。
+    値は全16分隣接遷移に対する比率なので、数回だけ混ざる譜面では小さく、
+    その形が連続するほど1.0へ近づく。DPは現状判定しない。
+    """
+    if is_dp or grid <= 0 or len(rows) < 2:
+        return {"randa_33_rate": 0.0, "randa_42_rate": 0.0, "randa_51_rate": 0.0}
+
+    counts = {"randa_33_rate": 0, "randa_42_rate": 0, "randa_51_rate": 0}
+    grid_transitions = 0
+
+    def key_set(lanes: list[int]) -> set[int]:
+        # SPの1～7鍵のみ。scratch(0)は除外する。
+        return {lane for lane in lanes if 1 <= lane <= 7}
+
+    for i in range(len(rows) - 1):
+        t1, lanes1 = rows[i]
+        t2, lanes2 = rows[i + 1]
+        interval = t2 - t1
+        # グリッド推定誤差とBPM変化近辺を少し許容する。
+        if not (0.75 * grid <= interval <= 1.30 * grid + 0.003):
+            continue
+        grid_transitions += 1
+
+        a_set = key_set(lanes1)
+        b_set = key_set(lanes2)
+        a, b = len(a_set), len(b_set)
+        if a == 0 or b == 0:
+            continue
+        # 同一レーンが次行にもあるものは微縦連/縦連を含むため、この乱打形状では数えない。
+        if a_set & b_set:
+            continue
+        lo, hi = sorted((a, b))
+        # 合計5鍵以下(例: 3-2)は密度不足として無視。
+        if lo + hi < 6:
+            continue
+        if lo == 3 and hi == 3:
+            counts["randa_33_rate"] += 1
+        elif hi == 4 and lo in (2, 3):
+            counts["randa_42_rate"] += 1
+        elif (hi, lo) in ((5, 1), (5, 2), (6, 1)):
+            counts["randa_51_rate"] += 1
+
+    if grid_transitions <= 0:
+        return {key: 0.0 for key in counts}
+    return {key: round(value / grid_transitions, 4) for key, value in counts.items()}
 
 
 def extract_attr_features(path: Path) -> dict[str, Any]:
@@ -511,6 +587,8 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         tail_chord = avg_chord
         tail_sub = subgrid_rate
 
+    randa_shapes = _randa_shape_rates(rows, grid, is_dp=is_dp)
+
     return {
         "grid_bpm": round(grid_bpm, 1),
         "avg_chord": round(avg_chord, 3),
@@ -537,6 +615,7 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         "tail_grid_bpm": round(tail_grid_bpm, 1),
         "tail_chord": round(tail_chord, 3),
         "tail_sub": round(tail_sub, 4),
+        **randa_shapes,
     }
 
 
@@ -896,7 +975,7 @@ def ensure_override_table(con: sqlite3.Connection) -> None:
 def read_attr_overrides(analysis_db: Path | None) -> dict[str, int]:
     if analysis_db is None or not analysis_db.exists():
         return {}
-    con = sqlite3.connect(analysis_db, timeout=15)
+    con = _connect_private_db(analysis_db)
     try:
         ensure_override_table(con)
         rows = con.execute("SELECT sha256, attr FROM chart_attr_override").fetchall()
@@ -907,7 +986,7 @@ def read_attr_overrides(analysis_db: Path | None) -> dict[str, int]:
 
 def set_attr_override(analysis_db: Path, sha256: str, attr: int | None, note: str = "") -> None:
     """手動属性を設定する。attr=None で補正を削除する。"""
-    con = sqlite3.connect(analysis_db, timeout=15)
+    con = _connect_private_db(analysis_db)
     try:
         ensure_override_table(con)
         if attr is None:
@@ -935,7 +1014,8 @@ def _read_play_log_rows(playlog_db: Path) -> tuple[list[tuple[str, int, int | No
     読めるが、scorelog は自己ベスト更新時だけ記録される環境があるため、練習量
     集計には scoredatalog.db を推奨する。
     """
-    con = sqlite3.connect(playlog_db, timeout=15)
+    con = sqlite3.connect(playlog_db, timeout=30)
+    con.execute("PRAGMA busy_timeout=30000")
     try:
         tables = {
             str(row[0]).lower()

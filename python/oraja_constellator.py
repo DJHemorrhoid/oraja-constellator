@@ -15,6 +15,9 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable
 
+import qrcode
+from qrcode.constants import ERROR_CORRECT_M
+
 try:
     import tkinter as tk
     from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -49,6 +52,7 @@ from core import (
     analyze_song_database,
     active_default_folders,
     apply_default_folder_visibility,
+    clean_generated_folder_catalog,
     common_root_candidates,
     combination_method_label,
     combination_table_ids,
@@ -116,6 +120,11 @@ from updater import (
     load_update_source,
     manifest_update_summary,
     version_key,
+)
+from dynamic_selector import (
+    DEFAULT_PORT as DYNAMIC_SELECTOR_PORT,
+    DynamicSelectorError,
+    DynamicSelectorService,
 )
 
 PYTHON_DIR = Path(__file__).resolve().parent
@@ -1531,7 +1540,7 @@ class MainApp:
                 self.analysis_rule_reclass_error = str(exc)
                 LOGGER.exception("保存済み特徴量の再分類に失敗しました")
         self.settings = load_settings(SETTINGS_PATH)
-        # 共有版の生成領域と機能範囲を固定し、詳細版の設定を持ち込んでも有効化しない。
+        # 現行UIで管理する生成領域と機能範囲を固定する。
         self.settings.root_folder_name = MANAGED_ROOT_NAME
         # Keep the generated root names learned in earlier runs.  Resetting this
         # list on every launch made existing generated roots look like ordinary
@@ -1542,8 +1551,9 @@ class MainApp:
         ))
         self.settings.instant_density_table_enabled = False
         self.settings.maker_table_enabled = False
+        # レベル全体のランダムコースは使用しない。
+        # フィルター結果ごとのコースは設定値を保持する。
         self.settings.random_course_enabled = False
-        self.settings.random_course_filter_enabled = True
         self.settings.presets, self.filter_pack_stats = sync_filter_preset_packs(
             self.settings.presets, FILTER_PACK_DIR, preserve_numeric_values=True, pack_only=True
         )
@@ -1558,10 +1568,16 @@ class MainApp:
         save_settings(SETTINGS_PATH, self.settings)
         self.root.geometry(self.settings.simple_geometry)
         self.root.minsize(1000, 680)
-        # 共有版では表合成・即席表・難度基準編集を使用しない。
+        # 難度基準はGUI編集せず、同梱レジストリをレベル換算と並び順に使用する。
+        # sl / st / dy / ★ / ★★ / 集 / 個人難易度表などの換算・順序・確度を保持する。
         self.registry_error = ""
         self.instant_profile_error = ""
-        self.difficulty_registry = {"tables": [], "sources": []}
+        try:
+            self.difficulty_registry = load_difficulty_scale_registry()
+        except Exception as exc:
+            LOGGER.exception("同梱の難度基準レジストリを読み込めませんでした")
+            self.registry_error = str(exc)
+            self.difficulty_registry = {"tables": [], "sources": [], "same_number_families": []}
         self.instant_density_profile = {"bands": {}}
         self.env: EnvironmentPaths | None = None
         self.tables: list[TableInfo] = []
@@ -1606,7 +1622,7 @@ class MainApp:
         self.progress_bar: ttk.Progressbar | None = None
         self.instant_enabled_var = tk.BooleanVar(value=self.settings.instant_density_table_enabled)
         self.maker_enabled_var = tk.BooleanVar(value=self.settings.maker_table_enabled)
-        self.random_course_enabled_var = tk.BooleanVar(value=self.settings.random_course_enabled)
+        self.random_course_enabled_var = tk.BooleanVar(value=False)
         self.random_course_filter_enabled_var = tk.BooleanVar(value=self.settings.random_course_filter_enabled)
         self.random_course_stages_var = tk.IntVar(value=self.settings.random_course_stages)
         self.random_course_distinct_var = tk.BooleanVar(value=self.settings.random_course_distinct)
@@ -1650,6 +1666,12 @@ class MainApp:
         self.update_settings_button: ttk.Button | None = None
         self.update_app_button: ttk.Button | None = None
         self.quick_panel = QuickPanel(self)
+        self.dynamic_selector: DynamicSelectorService | None = None
+        self.dynamic_selector_starting = False
+        self.mobile_selector_status_var = tk.StringVar(value="動的検索パネル: 停止中")
+        self.mobile_selector_url_var = tk.StringVar(value="")
+        self.dynamic_selector_qr_label: ttk.Label | None = None
+        self.dynamic_selector_qr_image: tk.PhotoImage | None = None
         self.maker_diagnostic = None
         self.last_history_signature: tuple[str, int] | None = None
         self.current_material_sha = ""
@@ -1987,20 +2009,18 @@ class MainApp:
         self.env_tab = ttk.Frame(notebook, padding=10)
         self.table_tab = ttk.Frame(notebook, padding=10)
         self.structure_tab = ttk.Frame(notebook, padding=10)
-        self.scale_tab = ttk.Frame(notebook, padding=10)
+        self.scale_tab = None
         self.preset_tab = ttk.Frame(notebook, padding=10)
         self.generate_tab = ttk.Frame(notebook, padding=10)
         notebook.add(self.env_tab, text="環境")
         notebook.add(self.table_tab, text="難易度表")
         notebook.add(self.structure_tab, text="フォルダ構成")
-        notebook.add(self.scale_tab, text="難度基準")
         notebook.add(self.preset_tab, text="フィルター")
         notebook.add(self.generate_tab, text="生成・更新")
 
         self.build_env_tab()
         self.build_table_tab()
         self.build_structure_tab()
-        self.build_scale_tab()
         self.build_preset_tab()
         self.build_generate_tab()
 
@@ -2019,11 +2039,14 @@ class MainApp:
         notebook = ttk.Notebook(outer)
         notebook.grid(row=0, column=0, sticky="nsew")
         main_tab = ttk.Frame(notebook, padding=8)
+        dynamic_tab = ttk.Frame(notebook, padding=8)
         settings_tab = ttk.Frame(notebook, padding=8)
-        notebook.add(main_tab, text="カスタムフォルダー設定")
-        notebook.add(settings_tab, text="設定・管理")
+        notebook.add(main_tab, text="常設フォルダー")
+        notebook.add(dynamic_tab, text="動的検索")
+        notebook.add(settings_tab, text="解析・管理")
         self.simple_notebook = notebook
         self.simple_main_tab = main_tab
+        self.simple_dynamic_tab = dynamic_tab
         self.simple_settings_tab = settings_tab
 
         # --- Main tab -----------------------------------------------------
@@ -2033,7 +2056,7 @@ class MainApp:
         main_tab.rowconfigure(2, weight=1)
 
         guide = (
-            "初回利用時は「設定・管理」タブで本体フォルダーとプレイヤーを指定してください。"
+            "初回利用時は「解析・管理」タブで本体フォルダーとプレイヤーを指定してください。"
             "楽曲や差分を追加した後は、対象難易度表を確認してから差分解析を行います。"
         )
         guide_frame = ttk.Frame(main_tab)
@@ -2135,14 +2158,112 @@ class MainApp:
         self.simple_filter_set_combo.bind("<<ComboboxSelected>>", lambda _e: self.set_simple_filter_edit_set())
         self.simple_filter_editor = FilterListEditor(details, self, compact=False)
         self.simple_filter_editor.grid(row=1, column=0, sticky="nsew")
+        course_row = ttk.Frame(details)
+        course_row.grid(row=2, column=0, sticky="ew", pady=(7, 0))
+        ttk.Checkbutton(
+            course_row,
+            text="各フィルター結果にランダムコースを生成",
+            variable=self.random_course_filter_enabled_var,
+        ).pack(side="left")
+        ttk.Label(
+            course_row,
+            text="ONの場合、各フィルター階層の「ランダムコース」内に生成します",
+            foreground="#666666",
+        ).pack(side="left", padx=(8, 0))
+
         apply_row = ttk.Frame(details)
-        apply_row.grid(row=2, column=0, sticky="ew", pady=(7, 0))
+        apply_row.grid(row=3, column=0, sticky="ew", pady=(7, 0))
         ttk.Label(
             apply_row,
             text="現在の難易度表・フィルター設定をbeatorajaのカスタムフォルダーへ反映します",
             foreground="#666666",
         ).pack(side="left", fill="x", expand=True)
         ttk.Button(apply_row, text="カスタムフォルダーへ反映", command=self.request_apply_changes).pack(side="right")
+
+        # --- Dynamic search tab -----------------------------------------
+        dynamic_tab.columnconfigure(0, weight=1)
+        dynamic_tab.rowconfigure(1, weight=1)
+
+        dynamic_intro = ttk.LabelFrame(dynamic_tab, text="動的検索について", padding=10)
+        dynamic_intro.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(
+            dynamic_intro,
+            text=(
+                "常設フォルダーとは別に、難易度表・レベル範囲・譜面傾向・乱打細分類・grid BPM・ランプ・"
+                "平均密度順位・最終プレイ日をその場で組み合わせて検索できます。"
+                "名前付きの検索フォルダーを複数保存し、それぞれ個別に内容を反映できます。"
+            ),
+            wraplength=1020,
+            justify="left",
+        ).pack(anchor="w")
+        ttk.Label(
+            dynamic_intro,
+            text=(
+                "各検索フォルダーには4曲ランダムコースを作成でき、ランダムコースは専用フォルダーへまとめます。"
+                "フォルダーの追加・削除・名前変更・並べ替えはbeatoraja再起動後に反映されます。検索内容の更新だけなら再起動不要です。"
+            ),
+            wraplength=1020,
+            justify="left",
+            foreground="#555555",
+        ).pack(anchor="w", pady=(5, 0))
+        ttk.Label(
+            dynamic_intro,
+            text=(
+                "NEXTは、最近EASY/HARDへ更新した譜面を起点に、難度・譜面傾向・BPM・配置特徴などから、"
+                "『再現』『拡張』『隣接』の3方向で次に触る候補を自動提案する機能です。"
+                "PC・スマートフォン・タブレットのブラウザーUIから、NEXT設定、起点の確認・除外/復帰、並べ替え、推薦内容と理由の確認などを行えます。"
+            ),
+            wraplength=1020,
+            justify="left",
+            foreground="#555555",
+        ).pack(anchor="w", pady=(5, 0))
+
+        dynamic_panel = ttk.LabelFrame(dynamic_tab, text="ブラウザー動的検索パネル", padding=12)
+        dynamic_panel.grid(row=1, column=0, sticky="nsew")
+        dynamic_panel.columnconfigure(0, weight=1)
+        ttk.Label(
+            dynamic_panel,
+            text=(
+                "［開始・所属を同期］を押すと、PCのブラウザーまたは同じWi-Fi / LANのスマートフォン・タブレットから検索・NEXT管理画面を開けます。"
+                "検索候補の確認・反映に加え、NEXTの設定や起点の除外/復帰、推薦内容・理由の確認もブラウザーから行えます。"
+            ),
+            wraplength=980,
+            justify="left",
+            foreground="#555555",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 9))
+        dynamic_buttons = ttk.Frame(dynamic_panel)
+        dynamic_buttons.grid(row=1, column=0, sticky="ew")
+        ttk.Button(
+            dynamic_buttons, text="開始・所属を同期", command=self.start_dynamic_selector
+        ).pack(side="left")
+        ttk.Button(
+            dynamic_buttons, text="PCで開く", command=self.open_dynamic_selector
+        ).pack(side="left", padx=5)
+        ttk.Button(
+            dynamic_buttons, text="停止", command=self.stop_dynamic_selector
+        ).pack(side="left")
+        ttk.Label(dynamic_panel, textvariable=self.mobile_selector_status_var).grid(
+            row=2, column=0, sticky="w", pady=(10, 0)
+        )
+        dynamic_url = ttk.Entry(dynamic_panel, textvariable=self.mobile_selector_url_var, state="readonly")
+        dynamic_url.grid(row=3, column=0, sticky="ew", pady=(5, 0))
+        self.dynamic_selector_qr_label = ttk.Label(
+            dynamic_panel,
+            text="開始するとスマホ接続用QRコードを表示します",
+            anchor="center",
+        )
+        self.dynamic_selector_qr_label.grid(row=4, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(
+            dynamic_panel,
+            text=(
+                "スマホはPCと同じLAN / Wi-Fiへ接続し、表示されたQRコードを読み取ってください。"
+                "PIN入力は不要です。初回に固定フォルダーを設置した後はbeatorajaの再起動が必要です。"
+                "以後の条件変更は、対象フォルダーを一度閉じて開き直すと反映されます。"
+            ),
+            wraplength=980,
+            justify="left",
+            foreground="#666666",
+        ).grid(row=5, column=0, sticky="w", pady=(12, 0))
 
         # --- Settings / management tab -----------------------------------
         settings_tab.columnconfigure(0, weight=1)
@@ -2404,77 +2525,16 @@ class MainApp:
             foreground="#555555",
         ).pack(anchor="w", pady=(6, 0))
 
-        random_box = ttk.LabelFrame(self.structure_tab, text="各レベル・フィルターのランダムコース", padding=7)
-        random_box.pack(fill="x", pady=(10, 0))
-        ttk.Checkbutton(
-            random_box, text="各レベルに『すべて』を抽選元とするランダムコースを生成",
-            variable=self.random_course_enabled_var,
-        ).grid(row=0, column=0, columnspan=4, sticky="w")
-        ttk.Checkbutton(
-            random_box, text="平均密度・プレイ状況など、各フィルターにもランダムコースを生成",
-            variable=self.random_course_filter_enabled_var,
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(3, 0))
-
-        ttk.Label(random_box, text="格納フォルダ名").grid(row=2, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(random_box, textvariable=self.random_course_folder_name_var, width=20).grid(
-            row=2, column=1, sticky="w", padx=(4, 14), pady=(6, 0)
-        )
-        ttk.Label(random_box, text="曲数").grid(row=2, column=2, sticky="w", pady=(6, 0))
-        ttk.Spinbox(
-            random_box, from_=1, to=20, width=6, textvariable=self.random_course_stages_var,
-        ).grid(row=2, column=3, sticky="w", padx=(4, 8), pady=(6, 0))
-
-        ttk.Label(random_box, text="ALL名称").grid(row=3, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(random_box, textvariable=self.random_course_name_var, width=34).grid(
-            row=3, column=1, columnspan=3, sticky="ew", padx=(4, 8), pady=(6, 0)
-        )
-        ttk.Label(random_box, text="フィルター名称").grid(row=4, column=0, sticky="w", pady=(6, 0))
-        ttk.Entry(random_box, textvariable=self.random_course_filter_name_var, width=34).grid(
-            row=4, column=1, columnspan=3, sticky="ew", padx=(4, 8), pady=(6, 0)
-        )
-        random_box.columnconfigure(3, weight=1)
-        ttk.Checkbutton(
-            random_box, text="同一譜面の重複を避ける", variable=self.random_course_distinct_var,
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Button(random_box, text="設定を保存", command=self.save_settings_now).grid(
-            row=5, column=3, sticky="e", pady=(6, 0)
-        )
         ttk.Label(
-            random_box,
+            self.structure_tab,
             text=(
-                "生成済みコースは『格納フォルダ名』の中だけへ蓄積されます。"
-                "名称では {count}=実際の曲数、{level}=レベル名、フィルター名称ではさらに "
-                "{group}=親階層、{filter}=フィルター名を使用できます。"
+                "常設フォルダーではレベル全体のランダムコースは生成しません。"
+                "フィルター結果のランダムコースは「常設フォルダー」タブからON/OFFできます。"
             ),
-            foreground="#666666",
-            wraplength=930,
-            justify="left",
-        ).grid(row=6, column=0, columnspan=4, sticky="w", pady=(5, 0))
-
-        bottom = ttk.LabelFrame(self.structure_tab, text="既存のfolder/default.json項目", padding=7)
-        bottom.pack(fill="both", expand=True, pady=(10, 0))
-        ttk.Label(
-            bottom,
-            textvariable=self.default_profile_var,
-            foreground="#2b579a",
-        ).pack(anchor="w", pady=(0, 6))
-        columns = ("visible", "name", "kind")
-        dtree = ttk.Treeview(bottom, columns=columns, show="headings", selectmode="extended", height=7)
-        self.default_folder_tree = dtree
-        for key, label, width in (("visible", "表示", 55), ("name", "フォルダ名", 430), ("kind", "種類", 150)):
-            dtree.heading(key, text=label)
-            dtree.column(key, width=width, stretch=key == "name")
-        dtree.pack(fill="both", expand=True)
-        dbar = ttk.Frame(bottom)
-        dbar.pack(fill="x", pady=(7, 0))
-        ttk.Button(dbar, text="default.jsonから再読込", command=self.reload_default_folder_catalog).pack(side="left", padx=2)
-        ttk.Button(dbar, text="選択を表示", command=lambda: self.set_default_folder_visibility(True)).pack(side="right", padx=2)
-        ttk.Button(dbar, text="選択を非表示", command=lambda: self.set_default_folder_visibility(False)).pack(side="right", padx=2)
-        ttk.Label(
-            bottom,
-            text="表示／非表示は読み込んだbeatoraja本体フォルダーごとに保存されます。反映にはカスタムフォルダーの更新が必要です。",
             foreground="#555555",
-        ).pack(anchor="w", pady=(6, 0))
+            wraplength=930,
+        ).pack(anchor="w", pady=(10, 0))
+
         self.refresh_structure()
 
     def build_scale_tab(self) -> None:
@@ -3220,6 +3280,8 @@ class MainApp:
         ordered = [table.table_id for table in self.tables if table.table_id in set(table_ids) and table.table_id in valid]
         self.settings.simple_selected_table_ids = ordered
         self.settings.simple_table_selection_initialized = True
+        if self.dynamic_selector is not None and self.dynamic_selector.running:
+            self.dynamic_selector.set_enabled_table_ids(ordered)
         self.save_settings_now()
         self.refresh_simple_tables()
         self.update_simple_table_summary()
@@ -3443,8 +3505,10 @@ class MainApp:
         self.settings.current_song_history_path = self.history_path_var.get().strip()
         self.settings.instant_density_table_enabled = bool(self.instant_enabled_var.get())
         self.settings.maker_table_enabled = bool(self.maker_enabled_var.get())
-        self.settings.random_course_enabled = bool(self.random_course_enabled_var.get())
+        # レベル全体のコースは使用せず、フィルター結果コースだけ利用者設定を保存する。
+        self.settings.random_course_enabled = False
         self.settings.random_course_filter_enabled = bool(self.random_course_filter_enabled_var.get())
+        self.random_course_enabled_var.set(False)
         try:
             self.settings.random_course_stages = max(1, min(20, int(self.random_course_stages_var.get())))
         except (TypeError, ValueError, tk.TclError):
@@ -3517,6 +3581,140 @@ class MainApp:
         if (path / "config_sys.json").exists() or (path / "config.json").exists():
             self.load_environment()
 
+    def _set_dynamic_selector_qr(self, url: str | None) -> None:
+        label = self.dynamic_selector_qr_label
+        if label is None:
+            return
+        self.dynamic_selector_qr_image = None
+        if not url:
+            label.configure(image="", text="開始するとスマホ接続用QRコードを表示します")
+            return
+        try:
+            qr = qrcode.QRCode(
+                version=None,
+                error_correction=ERROR_CORRECT_M,
+                box_size=1,
+                border=4,
+            )
+            qr.add_data(url)
+            qr.make(fit=True)
+            matrix = qr.get_matrix()
+            size = len(matrix)
+            small = tk.PhotoImage(width=size, height=size)
+            for y, row in enumerate(matrix):
+                colors = " ".join("#000000" if cell else "#ffffff" for cell in row)
+                small.put("{" + colors + "}", to=(0, y))
+            scale = max(3, min(6, 216 // max(1, size)))
+            image = small.zoom(scale, scale)
+            self.dynamic_selector_qr_image = image
+            label.configure(image=image, text="")
+        except Exception as exc:
+            LOGGER.exception("接続QRコードの生成に失敗")
+            label.configure(image="", text=f"QRコードを生成できませんでした: {exc}")
+
+    def start_dynamic_selector(self) -> None:
+        if self.dynamic_selector_starting:
+            return
+        if self.dynamic_selector is not None and self.dynamic_selector.running:
+            active_ids = [
+                table_id for table_id in self.settings.simple_selected_table_ids
+                if any(table.table_id == table_id and not table.error and table.levels for table in self.tables)
+            ]
+            self.dynamic_selector.set_enabled_table_ids(active_ids)
+            self.mobile_selector_status_var.set("動的検索パネル: 起動中")
+            self.mobile_selector_url_var.set(self.dynamic_selector.lan_url)
+            self._set_dynamic_selector_qr(self.dynamic_selector.lan_url)
+            return
+        if not self.env:
+            messagebox.showerror(APP_NAME, "先にbeatoraja環境を読み込んでください", parent=self.root)
+            return
+        usable = [table for table in self.tables if not table.error and table.levels]
+        if not usable:
+            messagebox.showerror(APP_NAME, "利用できる難易度表がありません", parent=self.root)
+            return
+        active_ids = [
+            table.table_id for table in usable
+            if table.table_id in set(self.settings.simple_selected_table_ids)
+        ]
+        if not active_ids:
+            messagebox.showerror(
+                APP_NAME,
+                "対象難易度表が1件も使用状態になっていません。\n常設フォルダー側で使用する難易度表を1件以上ONにしてください。",
+                parent=self.root,
+            )
+            return
+        service = DynamicSelectorService(
+            self.env,
+            usable,
+            DATA_DIR / "dynamic_selector.db",
+            enabled_table_ids=active_ids,
+            port=DYNAMIC_SELECTOR_PORT,
+        )
+        self.dynamic_selector_starting = True
+        self.mobile_selector_status_var.set("動的検索パネル: 所属情報を同期中…")
+        self.mobile_selector_url_var.set("")
+        self._set_dynamic_selector_qr(None)
+
+        def task() -> dict[str, Any]:
+            backup = ensure_initial_songdata_backup(self.env.song_db, SONGDATA_BACKUP_DIR)
+            info = service.start()
+            if backup is not None:
+                info["initial_songdata_backup"] = str(backup)
+            return info
+
+        def done(result: Any, error: Exception | None) -> None:
+            self.dynamic_selector_starting = False
+            if error:
+                try:
+                    service.stop()
+                except Exception:
+                    pass
+                self.mobile_selector_status_var.set("動的検索パネル: 開始失敗")
+                messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                return
+            self.dynamic_selector = service
+            info = result or service.info()
+            sync = info.get("sync") or {}
+            lan_url = str(info.get("lan_url") or service.lan_url)
+            self.mobile_selector_url_var.set(lan_url)
+            self._set_dynamic_selector_qr(lan_url)
+            self.mobile_selector_status_var.set(
+                f"動的検索パネル: v{APP_VERSION} / port {service.port} / "
+                f"{int(sync.get('table_count') or 0)}表・"
+                f"{int(sync.get('membership_count') or 0):,}所属を同期"
+            )
+            self.status_var.set(
+                "動的検索パネルを開始しました。初回はbeatorajaを再起動して固定フォルダーを読み込んでください"
+            )
+            self.append_log(
+                "動的検索パネル開始: "
+                f"{info.get('lan_url')} / 所属 {int(sync.get('membership_count') or 0):,}件"
+            )
+
+        if not self.run_worker(task, done):
+            self.dynamic_selector_starting = False
+
+    def open_dynamic_selector(self) -> None:
+        service = self.dynamic_selector
+        if service is None or not service.running:
+            messagebox.showinfo(APP_NAME, "先に動的検索パネルを開始してください", parent=self.root)
+            return
+        webbrowser.open(service.local_url)
+
+    def stop_dynamic_selector(self) -> None:
+        service = self.dynamic_selector
+        self.dynamic_selector = None
+        if service is not None:
+            try:
+                service.stop()
+            except Exception as exc:
+                LOGGER.exception("動的検索パネルの停止に失敗")
+                messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+                return
+        self.mobile_selector_status_var.set("動的検索パネル: 停止中")
+        self.mobile_selector_url_var.set("")
+        self._set_dynamic_selector_qr(None)
+
     def load_environment(self) -> None:
         try:
             self.refresh_player_choices()
@@ -3562,6 +3760,9 @@ class MainApp:
                 messagebox.showerror(APP_NAME, str(error), parent=self.root)
                 self.status_var.set("難易度表の読込に失敗")
                 return
+            if self.dynamic_selector is not None and self.dynamic_selector.running:
+                self.stop_dynamic_selector()
+                self.append_log("難易度表再読込のため動的検索パネルを停止")
             self.tables = result
             self.table_by_id = {t.table_id: t for t in self.tables}
             known = set(self.table_by_id)
@@ -4164,6 +4365,11 @@ class MainApp:
         self.save_settings_now()
         if not self.env:
             raise ToolError("beatoraja環境が未読込です")
+        # 過去版で表示状態管理へ紛れ込んだ自ツール生成フォルダーは、
+        # 同名衝突判定より先に除去する。これにより更新後の再生成を冪等にする。
+        cleaned = clean_generated_folder_catalog(self.settings, self.env.root)
+        if cleaned:
+            self.save_settings_now()
         if not self.tables:
             raise ToolError("難易度表が未読込です")
         runtime = self.runtime_settings(use_simple)
@@ -4787,6 +4993,12 @@ class MainApp:
 
     def on_close(self) -> None:
         try:
+            if self.dynamic_selector is not None:
+                try:
+                    self.dynamic_selector.stop()
+                except Exception:
+                    LOGGER.exception("動的検索パネルの停止に失敗")
+                self.dynamic_selector = None
             if self.simple_filter_editor is not None:
                 self.simple_filter_editor.commit_all()
             self.quick_panel.commit_all()
