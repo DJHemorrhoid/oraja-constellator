@@ -1,10 +1,10 @@
 {
   "format": "bms-filter-pack-v2",
   "pack_id": "official-standard",
-  "pack_version": "2026.08.06.4",
+  "pack_version": "2026.08.13.1",
   "name": "標準フィルター",
   "description": "カスタムフォルダー編集に使用する標準フィルターです。",
-  "min_tool_version": "1.0.0",
+  "min_tool_version": "2.0.44",
   "enabled": true,
   "presets": [
     {
@@ -185,7 +185,7 @@
     {
       "preset_id": "attr-16th-mid",
       "set_name": "譜面傾向",
-      "group_name": "16分乱打詳細",
+      "group_name": "乱打詳細",
       "name": "中速乱打（195未満）",
       "default_enabled": false,
       "conditions": [
@@ -206,7 +206,7 @@
     {
       "preset_id": "attr-16th-high",
       "set_name": "譜面傾向",
-      "group_name": "16分乱打詳細",
+      "group_name": "乱打詳細",
       "name": "高速乱打（195以上）",
       "default_enabled": false,
       "conditions": [
@@ -221,6 +221,315 @@
           "field": "attr_sub",
           "op": "=",
           "value": "高速乱打"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-mid-33",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "中速3-3乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "中速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_33_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-mid-42",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "中速4-2乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "中速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_42_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-mid-51",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "中速5-1乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "中速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_51_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-high-33",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "高速3-3乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "高速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_33_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-high-42",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "高速4-2乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "高速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_42_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-randa-high-51",
+      "set_name": "譜面傾向",
+      "group_name": "乱打詳細",
+      "name": "高速5-1乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "16分乱打"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "高速乱打"
+        },
+        {
+          "condition_id": "shape",
+          "field": "randa_51_rate",
+          "op": ">=",
+          "value": "0.15"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-delay-ultra-randa",
+      "set_name": "譜面傾向",
+      "group_name": "ディレイ詳細",
+      "name": "超高速乱打",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "ディレイ"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "超高速乱打"
+        }
+      ]
+    },
+    {
+      "preset_id": "attr-delay-ultra-stair",
+      "set_name": "譜面傾向",
+      "group_name": "ディレイ詳細",
+      "name": "超高速階段",
+      "default_enabled": false,
+      "conditions": [
+        {
+          "condition_id": "attr",
+          "field": "attr",
+          "op": "=",
+          "value": "ディレイ"
+        },
+        {
+          "condition_id": "sub",
+          "field": "attr_sub",
+          "op": "=",
+          "value": "超高速階段"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-arm-finger",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "腕ガチ+指ガチ",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "腕ガチ+指ガチ"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-arm-randa",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "腕ガチ+乱打",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "腕ガチ+乱打"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-arm-delay",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "腕ガチ+ディレイ",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "腕ガチ+ディレイ"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-finger-randa",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "指ガチ+乱打",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "指ガチ+乱打"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-finger-delay",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "指ガチ+ディレイ",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "指ガチ+ディレイ"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-randa-delay",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "乱打+ディレイ",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "乱打+ディレイ"
+        }
+      ]
+    },
+    {
+      "preset_id": "mix-general",
+      "set_name": "複合属性",
+      "group_name": "複合属性",
+      "name": "総合力",
+      "default_enabled": true,
+      "conditions": [
+        {
+          "condition_id": "mix",
+          "field": "composite_attr",
+          "op": "=",
+          "value": "総合力"
         }
       ]
     },

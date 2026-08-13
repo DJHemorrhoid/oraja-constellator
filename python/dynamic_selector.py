@@ -220,6 +220,16 @@ CLEAR_LABELS = {
 LAMP_OPTIONS: list[dict[str, Any]] = [
     {"value": "any", "label": "指定なし", "mode": "any", "threshold": None},
     {"value": "unplayed", "label": "未プレイ", "mode": "unplayed", "threshold": None},
+    {"value": "exact_failed", "label": "現在FAILED", "mode": "exact", "threshold": 1},
+    {"value": "exact_assist", "label": "現在ASSIST EASY", "mode": "exact", "threshold": 2},
+    {"value": "exact_light_assist", "label": "現在LIGHT ASSIST EASY", "mode": "exact", "threshold": 3},
+    {"value": "exact_easy", "label": "現在EASY", "mode": "exact", "threshold": 4},
+    {"value": "exact_normal", "label": "現在NORMAL", "mode": "exact", "threshold": 5},
+    {"value": "exact_hard", "label": "現在HARD", "mode": "exact", "threshold": 6},
+    {"value": "exact_exhard", "label": "現在EXH", "mode": "exact", "threshold": 7},
+    {"value": "exact_fc", "label": "現在FULL COMBO", "mode": "exact", "threshold": 8},
+    {"value": "exact_perfect", "label": "現在PERFECT", "mode": "exact", "threshold": 9},
+    {"value": "exact_max", "label": "現在MAX", "mode": "exact", "threshold": 10},
     {"value": "below_easy", "label": "未EASY", "mode": "below", "threshold": 4},
     {"value": "below_hard", "label": "未HARD", "mode": "below", "threshold": 6},
     {"value": "below_exhard", "label": "未EXH", "mode": "below", "threshold": 7},
@@ -570,6 +580,8 @@ def _ensure_songdata_schema(con: sqlite3.Connection) -> None:
         ("error", "TEXT NOT NULL DEFAULT ''"),
         ("attr", "INTEGER"),
         ("attr2", "INTEGER"),
+        ("attr_sub", "INTEGER"),
+        ("composite_mask", "INTEGER"),
         ("grid_bpm", "REAL"),
         ("attr_conf", "REAL"),
         ("avg_density", "REAL"),
@@ -580,6 +592,7 @@ def _ensure_songdata_schema(con: sqlite3.Connection) -> None:
         ("randa_33_rate", "REAL"),
         ("randa_42_rate", "REAL"),
         ("randa_51_rate", "REAL"),
+        ("stair_rate", "REAL"),
         ("ude_score", "REAL"),
         ("yubi_score", "REAL"),
         ("randa_score", "REAL"),
@@ -1818,11 +1831,61 @@ def _proposal_passes_quality(item: dict[str, Any]) -> bool:
     return float(item.get("quality_score") or 0.0) >= floor
 
 
+def _feedback_summary(con: sqlite3.Connection) -> dict[str, Any]:
+    """明示評価をNEXT順位の弱い個人補正へ変換する。客観的な品質判定には混ぜない。"""
+    cutoff = int(time.time()) - 180 * 86400
+    rows = con.execute(
+        "SELECT log_id,kind,source_sha256,target_sha256,mode,feedback,shown_at "
+        "FROM bmscf_v2_next_reclog WHERE shown_at>=? ORDER BY log_id DESC",
+        (cutoff,),
+    ).fetchall()
+    seen: set[tuple[str, str, str]] = set()
+    target_values: dict[tuple[str, str], list[int]] = {}
+    mode_values: dict[tuple[str, str], list[int]] = {}
+    for row in rows:
+        key = (
+            str(row["kind"]),
+            str(row["source_sha256"] or "").lower(),
+            str(row["target_sha256"] or "").lower(),
+        )
+        if key in seen:
+            continue
+        # 1つの起点→候補について最新の明示状態だけを採用する。
+        # feedback=0 は「評価なし/解除」なので、それ以前の👍👎を復活させない。
+        seen.add(key)
+        raw_feedback = int(row["feedback"] or 0)
+        if raw_feedback == 0:
+            continue
+        value = 1 if raw_feedback > 0 else -1
+        target = str(row["target_sha256"] or "").lower()
+        kind = str(row["kind"] or "")
+        if target:
+            target_values.setdefault((kind, target), []).append(value)
+        mode_values.setdefault((kind, str(row["mode"] or "")), []).append(value)
+    return {"targets": target_values, "modes": mode_values}
+
+
+def _feedback_factor(kind: str, mode: str, target_sha: str, summary: dict[str, Any]) -> float:
+    """👍/👎は順位だけを弱く補正し、difficulty/quality_scoreは変更しない。"""
+    factor = 1.0
+    values = (summary.get("targets") or {}).get((str(kind), str(target_sha).lower())) or []
+    if values:
+        avg = sum(values) / len(values)
+        factor *= 1.0 + (0.08 * avg if avg >= 0 else 0.18 * avg)
+    mode_values = (summary.get("modes") or {}).get((str(kind), str(mode))) or []
+    if len(mode_values) >= 3:
+        avg = sum(mode_values) / len(mode_values)
+        confidence = min(1.0, len(mode_values) / 8.0)
+        factor *= 1.0 + 0.06 * avg * confidence
+    return max(0.70, min(1.15, factor))
+
+
 def _recommendation_proposals(
     source: dict[str, Any],
     universe: list[dict[str, Any]],
     stats: dict[str, dict[str, tuple[float, float, int]]],
     novelty: dict[str, tuple[int, int]],
+    feedback_summary: dict[str, Any],
 ) -> dict[str, list[dict[str, Any]]]:
     kind = _next_kind(source.get("kind"))
     max_clear = int(NEXT_KINDS[kind]["candidate_max_clear"])
@@ -1849,10 +1912,12 @@ def _recommendation_proposals(
 
         if attr_matches and abs(delta_d) <= 0.8 and similarity >= 0.45:
             quality_score = similarity * attr_penalty * _gaussian(delta_d, 0.0, 0.45)
-            score = quality_score * source_weight * novelty_factor * support_bonus
+            feedback_factor = _feedback_factor(kind, "reproduce", target_sha, feedback_summary)
+            score = quality_score * source_weight * novelty_factor * support_bonus * feedback_factor
             reason = {
                 "mode": "reproduce", "mode_label": "再現", "similarity": round(similarity, 3),
                 "difficulty_delta": round(delta_d, 2), "summary": "ほぼ同条件",
+                "feedback_factor": round(feedback_factor, 3),
             }
             proposal = {**candidate, "mode": "reproduce", "score": score, "quality_score": quality_score, "similarity": similarity, "reason": reason}
             old = result["reproduce"].get(target_sha)
@@ -1896,7 +1961,8 @@ def _recommendation_proposals(
                     rest_similarity = _feature_similarity(source, candidate, stats, skip_feature=key)
                     difficulty_fit = _gaussian(delta_d, 0.0, 0.50)
                 intrinsic_quality = axis_fit * rest_similarity * difficulty_fit * attr_penalty
-                axis_score = intrinsic_quality * source_weight * novelty_factor * support_bonus
+                feedback_factor = _feedback_factor(kind, "expand", target_sha, feedback_summary)
+                axis_score = intrinsic_quality * source_weight * novelty_factor * support_bonus * feedback_factor
                 if best_axis is None or axis_score > best_axis[0]:
                     best_axis = (axis_score, intrinsic_quality, key, label, dz, before, after)
             if best_axis is not None:
@@ -1906,6 +1972,7 @@ def _recommendation_proposals(
                     "difficulty_delta": round(delta_d, 2), "delta_z": round(dz, 2),
                     "before": round(before, 3), "after": round(after, 3),
                     "summary": f"{label}を1軸だけ少し上げる",
+                    "feedback_factor": round(_feedback_factor(kind, "expand", target_sha, feedback_summary), 3),
                 }
                 proposal = {**candidate, "mode": "expand", "score": score, "quality_score": quality_score, "similarity": similarity, "reason": reason}
                 old = result["expand"].get(target_sha)
@@ -1917,11 +1984,13 @@ def _recommendation_proposals(
             edge_name, bridge = edge
             common_similarity = _feature_similarity(source, candidate, stats, common_only=True)
             quality_score = bridge * common_similarity * _gaussian(delta_d, -0.35, 0.55)
-            score = quality_score * source_weight * novelty_factor * support_bonus
+            feedback_factor = _feedback_factor(kind, "adjacent", target_sha, feedback_summary)
+            score = quality_score * source_weight * novelty_factor * support_bonus * feedback_factor
             reason = {
                 "mode": "adjacent", "mode_label": f"隣接[{edge_name}]", "edge": edge_name,
                 "bridge": round(bridge, 3), "difficulty_delta": round(delta_d, 2),
                 "summary": f"{edge_name}の橋渡し",
+                "feedback_factor": round(feedback_factor, 3),
             }
             proposal = {**candidate, "mode": "adjacent", "score": score, "quality_score": quality_score, "similarity": common_similarity, "reason": reason}
             old = result["adjacent"].get(target_sha)
@@ -2161,6 +2230,7 @@ def refresh_next_recommendations(
             information = 0.7 + 0.3 * min(1.0, int(source.get("playcount") or 0) / 3.0)
             source["source_weight"] = freshness * (0.3 if warmup else 1.0) * information
         novelty = _novelty_summary(con)
+        feedback_summary = _feedback_summary(con)
         source_rows: list[tuple[Any, ...]] = []
         selection_rows: list[tuple[Any, ...]] = []
         stats_out: dict[str, Any] = {"frontier": frontiers, "algorithm": "v2", "mapped_levels": len(axis_map)}
@@ -2239,7 +2309,7 @@ def refresh_next_recommendations(
 
             active_proposals: dict[str, dict[str, list[dict[str, Any]]]] = {}
             for source in active_sources:
-                active_proposals[str(source["sha256"])] = _recommendation_proposals(source, universe, stats, novelty)
+                active_proposals[str(source["sha256"])] = _recommendation_proposals(source, universe, stats, novelty, feedback_summary)
             active_accepted = _assemble_next_kind(
                 kind, active_sources, active_proposals, config["candidates_per_source"], config["selection_policy"]
             )
@@ -2248,7 +2318,7 @@ def refresh_next_recommendations(
             # 除外済みは表示確認専用。使用中起点の推薦枠を奪わないよう独立して組み立てる。
             excluded_proposals: dict[str, dict[str, list[dict[str, Any]]]] = {}
             for source in excluded_sources:
-                excluded_proposals[str(source["sha256"])] = _recommendation_proposals(source, universe, stats, novelty)
+                excluded_proposals[str(source["sha256"])] = _recommendation_proposals(source, universe, stats, novelty, feedback_summary)
             excluded_accepted = _assemble_next_kind(
                 kind, excluded_sources, excluded_proposals, config["candidates_per_source"], config["selection_policy"]
             )
@@ -2304,9 +2374,18 @@ def refresh_next_recommendations(
                 (kind, source_sha, target_sha, mode, log_cutoff),
             ).fetchone()
             if not exists:
+                # 同じ起点→候補を再提示した場合は、前回の明示評価を引き継ぐ。
+                # これにより再生成だけで👍/👎表示と学習状態が消えない。
+                previous = con.execute(
+                    "SELECT feedback FROM bmscf_v2_next_reclog "
+                    "WHERE kind=? AND source_sha256=? AND target_sha256=? "
+                    "ORDER BY shown_at DESC,log_id DESC LIMIT 1",
+                    (kind, source_sha, target_sha),
+                ).fetchone()
+                inherited_feedback = int(previous[0] or 0) if previous else 0
                 con.execute(
-                    "INSERT INTO bmscf_v2_next_reclog(kind,source_sha256,target_sha256,mode,shown_at,feedback) VALUES (?,?,?,?,?,0)",
-                    (kind, source_sha, target_sha, mode, now),
+                    "INSERT INTO bmscf_v2_next_reclog(kind,source_sha256,target_sha256,mode,shown_at,feedback) VALUES (?,?,?,?,?,?)",
+                    (kind, source_sha, target_sha, mode, now, inherited_feedback),
                 )
         con.commit()
     active_source_rows = [row for row in source_rows if int(row[17]) == 0]
@@ -2600,7 +2679,10 @@ def dynamic_folder_sql(slot_id: int = 1) -> str:
         "AND COALESCE(live_unplayed.playcount,0)>0)) "
         "OR (fs.lamp_mode='below' AND COALESCE(("
         "SELECT MAX(COALESCE(live_lamp.clear,0)) FROM scoredb.score AS live_lamp "
-        "WHERE lower(live_lamp.sha256)=lower(song.sha256)),0)<COALESCE(fs.lamp_threshold,99))) "
+        "WHERE lower(live_lamp.sha256)=lower(song.sha256)),0)<COALESCE(fs.lamp_threshold,99)) "
+        "OR (fs.lamp_mode='exact' AND COALESCE(("
+        "SELECT MAX(COALESCE(live_exact.clear,0)) FROM scoredb.score AS live_exact "
+        "WHERE lower(live_exact.sha256)=lower(song.sha256)),0)=COALESCE(fs.lamp_threshold,-1))) "
         "AND (fs.last_play_days_min IS NULL OR EXISTS ("
         "SELECT 1 FROM scoredb.score AS live_last "
         "WHERE lower(live_last.sha256)=lower(song.sha256) "
@@ -2750,6 +2832,9 @@ def _condition_where(
             clauses.append("COALESCE(sc.playcount,0)=0")
         elif lamp_mode == "below":
             clauses.append("COALESCE(sc.clear,0)<?")
+            params.append(int(threshold or 0))
+        elif lamp_mode == "exact":
+            clauses.append("COALESCE(sc.clear,0)=?")
             params.append(int(threshold or 0))
         if condition.last_play_days_min is not None:
             clauses.append("COALESCE(sc.playcount,0)>0")
@@ -3280,7 +3365,7 @@ function msg(text,kind=''){const el=$('message');el.textContent=text;el.classNam
 function nextMsg(text,kind=''){const el=$('nextMessage');el.textContent=text;el.className='small '+(kind||'muted')}
 function setTab(name){const isNext=name==='next';$('searchPanel').classList.toggle('hidden',isNext);$('nextPanel').classList.toggle('hidden',!isNext);$('searchFooter').classList.toggle('hidden',isNext);$('tabSearch').classList.toggle('active',!isNext);$('tabNext').classList.toggle('active',isNext);if(isNext)loadNext()}
 function nextReasonText(rec){const r=rec.reason||{};if(r.mode==='expand'){const label=r.axis_label||'負荷';let delta='';if(r.axis==='grid_bpm')delta=`BPM ${Math.round(Number(r.before||0))}→${Math.round(Number(r.after||0))}`;else if(r.axis==='difficulty')delta=`難度 ${Number(r.before||0).toFixed(1)}→${Number(r.after||0).toFixed(1)}`;else if(['chord_ge3','micro_rate','subgrid_rate','randa_33_rate','randa_42_rate','randa_51_rate'].includes(r.axis))delta=`${label} ${Math.round(Number(r.before||0)*100)}→${Math.round(Number(r.after||0)*100)}%`;else delta=`${label} ${Number(r.before||0).toFixed(1)}→${Number(r.after||0).toFixed(1)}`;return delta}if(r.mode==='adjacent')return (r.edge||'隣接技能')+'の橋渡し';return 'ほぼ同条件'}
-async function sendNextFeedback(kind,sourceSha,targetSha,value){try{const data=await api('/api/next','POST',{action:'feedback',kind,source_sha256:sourceSha,target_sha256:targetSha,feedback:value});renderNext(data);nextMsg(value>0?'「合う」と記録しました。':value<0?'「ずれてる」と記録しました。':'評価を解除しました。','ok')}catch(e){nextMsg(e.message,'error')}}
+async function sendNextFeedback(kind,sourceSha,targetSha,value){try{const data=await api('/api/next','POST',{action:'feedback',kind,source_sha256:sourceSha,target_sha256:targetSha,feedback:value});renderNext(data);nextMsg(value>0?'「合う」と記録しました。次回NEXT更新から順位へ弱く反映します。':value<0?'「ずれてる」と記録しました。次回NEXT更新から順位へ弱く反映します。':'評価を解除しました。','ok')}catch(e){nextMsg(e.message,'error')}}
 function nextRecommendationNode(rec,kind,sourceSha){const div=document.createElement('div');div.className='next-rec';const title=document.createElement('div');title.className='next-rec-title';title.textContent=(rec.reason?.target_level?rec.reason.target_level+'・':'')+(rec.target_title||'無題')+(rec.target_subtitle?' ['+rec.target_subtitle+']':'');div.appendChild(title);const meta=document.createElement('div');meta.className='next-rec-meta';const badge=document.createElement('span');badge.className='next-mode '+(rec.mode||'');badge.textContent=rec.reason?.mode_label||rec.mode||'再現';meta.appendChild(badge);meta.appendChild(document.createTextNode(nextReasonText(rec)));const fb=document.createElement('span');fb.className='next-feedback';for(const [v,t] of [[1,'👍'],[-1,'👎']]){const b=document.createElement('button');b.textContent=t;if(Number(rec.feedback||0)===v)b.classList.add('active');b.onclick=()=>sendNextFeedback(kind,sourceSha,rec.target_sha256,Number(rec.feedback||0)===v?0:v);fb.appendChild(b)}meta.appendChild(fb);div.appendChild(meta);return div}
 function nextKey(item){return String(item.kind||'')+':'+String(item.sha256||item.source_sha256||'').toLowerCase()}
 function nextSourceNode(item,generated,excludedList=false){const div=document.createElement('div');const excluded=!!item.excluded||excludedList;div.className='next-source'+(excluded?' excluded':'');const key=nextKey(item);const selectedSet=excludedList?nextSelectedExcluded:nextSelectedActive;const check=document.createElement('input');check.type='checkbox';check.className='next-source-check';check.checked=selectedSet.has(key);check.onchange=()=>{if(check.checked)selectedSet.add(key);else selectedSet.delete(key)};div.appendChild(check);const body=document.createElement('div');const title=document.createElement('div');title.className='next-source-title';title.textContent=item.folder_name||((item.level_label||item.level_text||'')+'・'+(item.attr_label||'')+'・'+(item.title||''));if(generated?.warmup_flag){const b=document.createElement('span');b.className='next-badge';b.textContent='アップ候補';title.appendChild(b)}body.appendChild(title);const meta=document.createElement('div');meta.className='next-source-meta';let extra='';if(generated){const m=Number(generated.mastery||0);extra=` / 余裕度 ${m>.65?'高':m<.35?'低':'中'}`;if(Number(generated.support_count||1)>1)extra+=` / 他${Number(generated.support_count)-1}譜面も根拠`}let dateText=item.date_text||'';if(!dateText&&Number(item.source_date||0)>0){const d=new Date(Number(item.source_date)*1000);dateText=`${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`}const recCount=Number(item.recommendation_count??generated?.recommendation_count??0);meta.textContent=dateText+' / 推薦 '+recCount+'件'+extra;if(recCount===0&&generated?.source_reason?.zero_reason==='no_valid_candidate')meta.textContent+=' / 条件を満たす候補なし';else if(recCount===0&&generated?.source_reason?.zero_reason==='below_quality_floor')meta.textContent+=' / 品質基準を満たす候補なし';body.appendChild(meta);div.appendChild(body);const btn=document.createElement('button');btn.textContent=excluded?'戻す':'NEXTから外す';btn.onclick=()=>toggleNextSource({...item,sha256:item.sha256||item.source_sha256},!excluded);div.appendChild(btn);if(generated?.recommendations?.length){const details=document.createElement('details');details.className='next-recs';const summary=document.createElement('summary');summary.textContent='推薦内容と理由を見る';details.appendChild(summary);for(const rec of generated.recommendations)details.appendChild(nextRecommendationNode(rec,item.kind,generated.source_sha256));div.appendChild(details)}return div}

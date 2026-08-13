@@ -2,23 +2,23 @@
   "schema_version": 1,
   "repository_url": "https://github.com/DJHemorrhoid/oraja-constellator",
   "app": {
-    "version": "2.0.43",
-    "url": "https://github.com/DJHemorrhoid/oraja-constellator/releases/download/v2.0.43/oraja-constellator_v2.0.43.zip",
-    "sha256": "abdc205c048f403af64d63adb0f5b5043f88e64c50de9313ebbd070d2e7ce1b1"
+    "version": "2.0.44",
+    "url": "https://github.com/DJHemorrhoid/oraja-constellator/releases/download/v2.0.44/oraja-constellator_v2.0.44.zip",
+    "sha256": "5171b4ec96667bc2e0d0b25b8dc5d4bec4a2b76c3633279cd3ca539861c89343"
   },
   "filter_settings": {
-    "version": "2026.08.06.4",
-    "min_app_version": "1.0.17",
+    "version": "2026.08.13.1",
+    "min_app_version": "2.0.44",
     "filename": "official_standard_filters.json",
     "url": "https://raw.githubusercontent.com/DJHemorrhoid/oraja-constellator/main/filter_packs/official_standard_filters.json",
-    "sha256": "0780aa72d1ab0ff25335e19594685f448ae9518bb78c81d71d2b324560c026c1"
+    "sha256": "5a25bfccec745cf0b98de8158b9908af51c09e226c75831431dfc7b2349d28ea"
   },
   "chart_tendency": {
-    "version": "1.2.0",
-    "min_app_version": "1.0.17",
-    "feature_schema_version": 5,
+    "version": "1.3.0",
+    "min_app_version": "2.0.44",
+    "feature_schema_version": 6,
     "filename": "official_attribute_rules.json",
     "url": "https://raw.githubusercontent.com/DJHemorrhoid/oraja-constellator/main/analysis_packs/official_attribute_rules.json",
-    "sha256": "5d36733db445954769a23456fd0f65d069b0aeec08d506353f421e397fde436e"
+    "sha256": "7dd41f191911b2ba5c1c4db5b528c2a96f0b7f9b4b0f143d3ded14eb06afdb32"
   }
 }

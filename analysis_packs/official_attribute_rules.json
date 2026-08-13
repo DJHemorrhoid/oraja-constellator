@@ -3,9 +3,9 @@
   "format_version": 1,
   "pack_id": "official_attribute_rules",
   "name": "標準譜面傾向分類ルール",
-  "pack_version": "1.2.0",
-  "feature_schema_version": 5,
-  "description": "16分乱打・腕ガチ・指ガチ微縦連・ディレイなどを判定する標準分類ルール。",
+  "pack_version": "1.3.0",
+  "feature_schema_version": 6,
+  "description": "16分乱打・腕ガチ・指ガチ微縦連・ディレイの主属性、乱打形状・超高速階段・複合属性を判定する標準分類ルール。",
   "primary_rule_order": [
     "ude_thick_repeat",
     "yubi_micro",
@@ -193,13 +193,18 @@
     "minimum": 0.05,
     "maximum": 1.0
   },
+  "composite": {
+    "score_threshold": 0.35
+  },
   "subcategory": {
     "randa_high_speed_grid_min": 195.0,
     "ude_full_rate_none_max_exclusive": 0.015,
     "ude_full_alt_min": 0.5,
     "yubi_long_jack_min": 0.008,
     "yubi_chord_min": 2.4,
-    "yubi_micro_chord_ratio_min": 0.5
+    "yubi_micro_chord_ratio_min": 0.5,
+    "delay_ultra_grid_min": 228.0,
+    "delay_ultra_stair_rate_min": 0.18
   },
   "practice_low": {
     "duration_min": 60.0,
@@ -209,8 +214,8 @@
     "stream_max": 10.0
   },
   "release_notes": [
-    "165～175 BPMの厚い同時押し型はmicro_rate>=0.05かつmicro_chord+micro_full>=0.04を必須化。",
-    "micro_rate 0.055～0.075帯は反復成分合計>=0.04かつsubgrid<0.25の場合に指ガチ第一候補。",
-    "16分乱打第一の第二属性として指ガチを保持するmicro閾値を0.02へ変更。"
+    "複合属性を主分類とは別のbit maskとして保存し、主属性の排他的な分類は維持。",
+    "ディレイのうちgrid_bpm>=228を超高速帯とし、階段率で「超高速乱打」「超高速階段」を細分類。",
+    "乱打3-3 / 4-2系 / 5-1系の既存特徴量を常設フォルダーの詳細フィルターから利用可能にした。"
   ]
 }

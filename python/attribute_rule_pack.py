@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-FEATURE_SCHEMA_VERSION = 5
+FEATURE_SCHEMA_VERSION = 6
 RULE_PACK_FORMAT = "bms_filter_attribute_rule_pack"
 RULE_PACK_FORMAT_VERSION = 1
 
@@ -37,7 +37,7 @@ def _builtin_pack() -> dict[str, Any]:
         "format_version": RULE_PACK_FORMAT_VERSION,
         "pack_id": "official_attribute_rules",
         "name": "標準譜面傾向分類ルール",
-        "pack_version": "1.2.0",
+        "pack_version": "1.3.0",
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "description": "16分乱打・腕ガチ・指ガチ微縦連・ディレイの標準分類ルール。",
         "primary_rule_order": [
@@ -166,6 +166,9 @@ def _builtin_pack() -> dict[str, Any]:
         "confidence": {
             "secondary_weight": 0.5, "minimum": 0.05, "maximum": 1.0,
         },
+        "composite": {
+            "score_threshold": 0.35,
+        },
         "subcategory": {
             "randa_high_speed_grid_min": 195.0,
             "ude_full_rate_none_max_exclusive": 0.015,
@@ -173,6 +176,8 @@ def _builtin_pack() -> dict[str, Any]:
             "yubi_long_jack_min": 0.008,
             "yubi_chord_min": 2.4,
             "yubi_micro_chord_ratio_min": 0.5,
+            "delay_ultra_grid_min": 228.0,
+            "delay_ultra_stair_rate_min": 0.18,
         },
         "practice_low": {
             "duration_min": 60.0,

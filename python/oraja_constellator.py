@@ -36,6 +36,7 @@ from core import (
     RANK_VALUES,
     RHYTHM_VALUES,
     ATTR_VALUE_CHOICES,
+    COMPOSITE_VALUE_CHOICES,
     SUBCAT_VALUE_CHOICES,
     AppSettings,
     AppTableURL,
@@ -341,6 +342,8 @@ class ConditionDialog(tk.Toplevel):
             values, state = ATTR_VALUE_CHOICES, "readonly"
         elif value_type == "attr_sub":
             values, state = SUBCAT_VALUE_CHOICES, "readonly"
+        elif value_type == "composite_attr":
+            values, state = COMPOSITE_VALUE_CHOICES, "readonly"
         self.value_combo.configure(state=state, values=values)
         if not keep_value or (values and self.value_var.get() not in values):
             self.value_var.set(info["default"])

@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "2.0.43"
+APP_VERSION = "2.0.44"
 
 
 # songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
@@ -109,11 +109,15 @@ from attr_core import (  # noqa: E402  譜面属性解析 v0.9.5
     ATTR_LABELS,
     ATTR_NUMERIC_COLUMNS,
     ATTR_VALUE_CHOICES,
+    COMPOSITE_ATTR_MASKS,
+    COMPOSITE_VALUE_CHOICES,
     SUBCAT_CODES,
     SUBCAT_NONE,
     SUBCAT_VALUE_CHOICES,
     analyze_attr_file,
+    attr_bit,
     classify_attr,
+    classify_composite_mask,
     classify_subcategory,
     classify_practice_priority,
     migrate_legacy_attr,
@@ -133,7 +137,7 @@ LEGACY_MANAGED_ROOT_NAMES = (
     *SPLIT_DYNAMIC_ROOT_NAMES,
 )
 SETTINGS_VERSION = 24
-DEFAULT_SIMPLE_FILTER_SET_ORDER = ["譜面傾向", "平均密度", "プレイ状況", "クリア状況", "スコア状況"]
+DEFAULT_SIMPLE_FILTER_SET_ORDER = ["譜面傾向", "複合属性", "平均密度", "プレイ状況", "クリア状況", "スコア状況"]
 LEGACY_SIMPLE_FILTER_SET_ORDER = ["プレイ状況", "クリア状況", "スコア状況", "平均密度", "譜面傾向"]
 DIFFICULTY_REGISTRY_FILENAME = "difficulty_scale_registry.json"
 INSTANT_DENSITY_PROFILE_FILENAME = "instant_density_rank_profiles.json"
@@ -187,7 +191,7 @@ RANK_VALUES = {
 
 DENSITY_RANK_VALUES = ["下位10%", "下位25%", "中央50%", "上位25%", "上位10%"]
 RHYTHM_VALUES = ["16分系", "12分系"]
-ANALYSIS_VERSION = 6  # 乱打形状(3-3 / 4-2系 / 5-1系)特徴量を含む解析スキーマ
+ANALYSIS_VERSION = 7  # 階段率・複合属性マスクを含む解析スキーマ
 
 FIELD_DEFS: dict[str, dict[str, Any]] = {
     "played": {
@@ -242,6 +246,10 @@ FIELD_DEFS: dict[str, dict[str, Any]] = {
         "label": "第一or第二属性", "category": "analysis", "type": "attr",
         "ops": ["="], "default": "16分乱打",
     },
+    "composite_attr": {
+        "label": "複合属性", "category": "analysis", "type": "composite_attr",
+        "ops": ["="], "default": "腕ガチ+乱打",
+    },
     "practice_low": {
         "label": "練習優先度低", "category": "analysis", "type": "bool",
         "ops": ["=", "!="], "default": "true",
@@ -269,6 +277,22 @@ FIELD_DEFS: dict[str, dict[str, Any]] = {
     "subgrid_rate": {
         "label": "ズレ(ディレイ)率", "category": "analysis", "type": "float",
         "ops": ["=", "!=", ">=", "<=", ">", "<"], "default": "0.22",
+    },
+    "randa_33_rate": {
+        "label": "3-3乱打率", "category": "analysis", "type": "float",
+        "ops": ["=", "!=", ">=", "<=", ">", "<"], "default": "0.15",
+    },
+    "randa_42_rate": {
+        "label": "4-2系乱打率", "category": "analysis", "type": "float",
+        "ops": ["=", "!=", ">=", "<=", ">", "<"], "default": "0.15",
+    },
+    "randa_51_rate": {
+        "label": "5-1系乱打率", "category": "analysis", "type": "float",
+        "ops": ["=", "!=", ">=", "<=", ">", "<"], "default": "0.15",
+    },
+    "stair_rate": {
+        "label": "階段率", "category": "analysis", "type": "float",
+        "ops": ["=", "!=", ">=", "<=", ">", "<"], "default": "0.18",
     },
     "stream_sec": {
         "label": "最長発狂秒数", "category": "analysis", "type": "float",
@@ -1076,8 +1100,9 @@ def combination_method_label(method: str) -> str:
 
 
 _SIMPLE_ATTRIBUTE_FIELDS = {
-    "attr", "attr_any", "attr_sub", "attr_conf", "practice_low",
+    "attr", "attr_any", "attr_sub", "composite_attr", "attr_conf", "practice_low",
     "grid_bpm", "avg_chord", "micro_rate", "subgrid_rate",
+    "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate",
     "stream_sec", "d10", "d20", "last_kill", "recovery_sec",
 }
 
@@ -3256,6 +3281,8 @@ def read_analysis_rows(analysis_db: Path | None) -> dict[str, dict[str, Any]]:
                 row["attr2"] = auto_attr
             elif auto_attr2 == manual_attr:
                 row["attr2"] = ATTR_CODE_UNDECIDED
+            # 複合属性は自動判定を残しつつ、手動で確定した主属性も必ず含める。
+            row["composite_mask"] = int(row.get("composite_mask") or 0) | attr_bit(int(manual_attr or 0))
             # 手動補正は利用者が確定した値として扱い、自動信頼度と区別する。
             row["attr_conf"] = 1.0
     return result
@@ -3296,6 +3323,7 @@ def _classification_from_feature_row(row: dict[str, Any]) -> dict[str, Any]:
         "attr2": attr2,
         "attr_conf": conf,
         "attr_sub": classify_subcategory(attr, features),
+        "composite_mask": classify_composite_mask(attr, attr2, features),
         "practice_low": classify_practice_priority(features),
     }
 
@@ -3342,13 +3370,13 @@ def reclassify_chart_analysis(
         con.execute(
             """
             UPDATE chart_analysis
-               SET attr=?, attr2=?, attr_conf=?, attr_sub=?, practice_low=?,
+               SET attr=?, attr2=?, attr_conf=?, attr_sub=?, composite_mask=?, practice_low=?,
                    attr_rule_pack_id=?, attr_rule_version=?, attr_rule_hash=?
              WHERE sha256=?
             """,
             (
                 result["attr"], result["attr2"], result["attr_conf"],
-                result["attr_sub"], result["practice_low"],
+                result["attr_sub"], result["composite_mask"], result["practice_low"],
                 str(info.get("pack_id") or ""), str(info.get("version") or ""), rule_hash,
                 str(row.get("sha256") or ""),
             ),
@@ -4761,6 +4789,15 @@ def evaluate_condition(
         label = str(value).strip()
         expected_sub = SUBCAT_NONE if label in {"副分類なし", ""} else SUBCAT_CODES.get(label, SUBCAT_NONE)
         return compare_values(int(analysis.get("attr_sub") or 0), op, expected_sub)
+    if field_name == "composite_attr":
+        if not analysis or analysis.get("composite_mask") is None or analysis.get("error"):
+            return False
+        label = str(value).strip()
+        mask = int(analysis.get("composite_mask") or 0)
+        if label == "総合力":
+            return mask.bit_count() >= 3
+        required = COMPOSITE_ATTR_MASKS.get(label)
+        return bool(required is not None and (mask & required) == required)
     if field_name in {"attr", "attr_any"}:
         if not analysis or analysis.get("attr") is None or analysis.get("error"):
             return False
@@ -4775,6 +4812,7 @@ def evaluate_condition(
         matched = primary == expected or (secondary != ATTR_CODE_UNDECIDED and secondary == expected)
         return matched if op == "=" else not matched
     if field_name in {"attr_conf", "grid_bpm", "avg_chord", "micro_rate", "subgrid_rate",
+                      "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate",
                       "stream_sec", "d10", "d20", "last_kill", "recovery_sec"}:
         if not analysis or analysis.get(field_name) is None or analysis.get("error"):
             return False
@@ -5291,6 +5329,9 @@ def _numeric_value_for_condition(condition: Condition) -> float:
         if label in {"副分類なし", ""}:
             return float(SUBCAT_NONE)
         return float(SUBCAT_CODES.get(label, SUBCAT_NONE))
+    if field_name == "composite_attr":
+        label = str(value).strip()
+        return -1.0 if label == "総合力" else float(COMPOSITE_ATTR_MASKS.get(label, 0))
     if FIELD_DEFS.get(field_name, {}).get("type") in {"int", "float"}:
         return float(value)
     return 0.0
@@ -5406,6 +5447,10 @@ def condition_predicate_sql(condition: Condition, base_view_id: str) -> str:
         "avg_chord": "avg_chord",
         "micro_rate": "micro_rate",
         "subgrid_rate": "subgrid_rate",
+        "randa_33_rate": "randa_33_rate",
+        "randa_42_rate": "randa_42_rate",
+        "randa_51_rate": "randa_51_rate",
+        "stair_rate": "stair_rate",
         "stream_sec": "stream_sec",
         "d10": "d10",
         "d20": "d20",
@@ -5427,6 +5472,22 @@ def condition_predicate_sql(condition: Condition, base_view_id: str) -> str:
             "AND COALESCE(a.error,'') = '' "
             f"AND a.{column} IS NOT NULL "
             f"AND (a.{column} {op} c.value_num))"
+        )
+    if field_name == "composite_attr":
+        label = str(condition.value).strip()
+        if label == "総合力":
+            return (
+                "EXISTS (SELECT 1 FROM bmscf_chart_analysis AS a "
+                "WHERE a.sha256 = lower(song.sha256) AND COALESCE(a.error,'') = '' "
+                "AND COALESCE(a.composite_mask,0) IN (7,11,13,14,15))"
+            )
+        required = int(COMPOSITE_ATTR_MASKS.get(label, 0))
+        if required <= 0:
+            return "0=1"
+        return (
+            "EXISTS (SELECT 1 FROM bmscf_chart_analysis AS a "
+            "WHERE a.sha256 = lower(song.sha256) AND COALESCE(a.error,'') = '' "
+            f"AND (COALESCE(a.composite_mask,0) & {required}) = {required})"
         )
     if field_name == "attr_any":
         cid = sql_escape(condition.condition_id)
@@ -5782,13 +5843,13 @@ def analysis_publish_rows(analyses: dict[str, dict[str, Any]]) -> list[tuple[Any
 _PUBLISHED_ANALYSIS_COLUMNS: tuple[str, ...] = (
     "sha256", "rhythm_family", "dominant_division", "effective_bpm",
     "analysis_version", "error",
-    "attr", "attr2", "attr_sub", "attr_conf", "grid_bpm", "avg_chord", "chord_ge3",
+    "attr", "attr2", "attr_sub", "composite_mask", "attr_conf", "grid_bpm", "avg_chord", "chord_ge3",
     "micro_rate", "long_jack_rate", "subgrid_rate", "ongrid_rate", "stream_sec",
     "d2", "d10", "d20", "avg_density", "last_kill", "recovery_sec", "total_notes",
     "chart_seconds", "is_dp",
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
     "tail_grid_bpm", "tail_chord", "tail_sub",
-    "randa_33_rate", "randa_42_rate", "randa_51_rate", "practice_low",
+    "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate", "practice_low",
 )
 
 
@@ -5840,6 +5901,7 @@ def _create_support_tables(con: sqlite3.Connection) -> None:
             attr INTEGER,
             attr2 INTEGER,
             attr_sub INTEGER,
+            composite_mask INTEGER,
             attr_conf REAL,
             grid_bpm REAL,
             avg_chord REAL,
@@ -5869,6 +5931,7 @@ def _create_support_tables(con: sqlite3.Connection) -> None:
             randa_33_rate REAL,
             randa_42_rate REAL,
             randa_51_rate REAL,
+            stair_rate REAL,
             practice_low INTEGER
         );
 

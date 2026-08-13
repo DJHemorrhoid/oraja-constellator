@@ -35,7 +35,7 @@ def _connect_private_db(path: Path) -> sqlite3.Connection:
     return con
 
 
-ATTR_ANALYSIS_VERSION = 6  # 乱打形状(3-3 / 4-2系 / 5-1系)を含む特徴量スキーマ
+ATTR_ANALYSIS_VERSION = 7  # 階段率・複合属性マスクを含む特徴量スキーマ
 
 # 属性コード: bmscf_chart_analysis.attr / attr2 に格納する整数値。
 # 0 は「判定保留」(どの属性にも十分該当しない)を表す。
@@ -64,16 +64,34 @@ SUBCAT_CODES: dict[str, int] = {
     "全押し多用": 13,
     "長縦連混じり": 21,
     "同時押し微縦連": 22,
+    "超高速乱打": 31,
+    "超高速階段": 32,
 }
 SUBCAT_LABELS: dict[int, str] = {code: name for name, code in SUBCAT_CODES.items()}
 SUBCAT_LABELS[SUBCAT_NONE] = "副分類なし"
 SUBCAT_VALUE_CHOICES: list[str] = list(SUBCAT_CODES) + ["副分類なし"]
+
+
+# 複合属性は主分類とは別レイヤーで保持する。bitはATTR_CODESのコード順に対応。
+def attr_bit(code: int) -> int:
+    return 1 << max(0, int(code) - 1) if int(code) > 0 else 0
+
+
+COMPOSITE_ATTR_MASKS: dict[str, int] = {
+    "腕ガチ+指ガチ": attr_bit(ATTR_CODES["腕ガチ"]) | attr_bit(ATTR_CODES["指ガチ微縦連"]),
+    "腕ガチ+乱打": attr_bit(ATTR_CODES["腕ガチ"]) | attr_bit(ATTR_CODES["16分乱打"]),
+    "腕ガチ+ディレイ": attr_bit(ATTR_CODES["腕ガチ"]) | attr_bit(ATTR_CODES["ディレイ"]),
+    "指ガチ+乱打": attr_bit(ATTR_CODES["指ガチ微縦連"]) | attr_bit(ATTR_CODES["16分乱打"]),
+    "指ガチ+ディレイ": attr_bit(ATTR_CODES["指ガチ微縦連"]) | attr_bit(ATTR_CODES["ディレイ"]),
+    "乱打+ディレイ": attr_bit(ATTR_CODES["16分乱打"]) | attr_bit(ATTR_CODES["ディレイ"]),
+}
+COMPOSITE_VALUE_CHOICES: list[str] = list(COMPOSITE_ATTR_MASKS) + ["総合力"]
 # 各主属性で有効な副分類 (フォルダ生成用)
 SUBCATS_BY_ATTR: dict[int, list[int]] = {
     1: [SUBCAT_CODES["中速乱打"], SUBCAT_CODES["高速乱打"]],
     2: [SUBCAT_CODES["全押しなし"], SUBCAT_CODES["全押し交互"], SUBCAT_CODES["全押し多用"]],
     3: [SUBCAT_CODES["長縦連混じり"], SUBCAT_CODES["同時押し微縦連"]],
-    4: [],
+    4: [SUBCAT_CODES["超高速乱打"], SUBCAT_CODES["超高速階段"]],
 }
 
 # 解析結果のうち chart_analysis / bmscf_chart_analysis へ保存する数値カラム。
@@ -84,9 +102,9 @@ ATTR_NUMERIC_COLUMNS: tuple[str, ...] = (
     "last_kill", "recovery_sec", "chart_seconds",
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
     "tail_grid_bpm", "tail_chord", "tail_sub",
-    "randa_33_rate", "randa_42_rate", "randa_51_rate",
+    "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate",
 )
-ATTR_INT_COLUMNS: tuple[str, ...] = ("attr", "attr2", "attr_sub", "practice_low", "total_notes", "is_dp")
+ATTR_INT_COLUMNS: tuple[str, ...] = ("attr", "attr2", "attr_sub", "composite_mask", "practice_low", "total_notes", "is_dp")
 ATTR_REAL_EXTRA: tuple[str, ...] = ("attr_conf",)
 
 
@@ -361,6 +379,69 @@ def _randa_shape_rates(
     return {key: round(value / grid_transitions, 4) for key, value in counts.items()}
 
 
+
+def _staircase_rate(
+    rows: list[tuple[float, list[int]]],
+    grid: float,
+    *,
+    is_dp: bool = False,
+) -> float:
+    """16分グリッド上で同方向に1鍵分ずつ移動する階段成分の比率。
+
+    単鍵だけでなく、同じ和音形を左右へ1鍵ずつ平行移動する配置も数える。
+    1往復のトリルを階段と誤認しないよう、同じ方向の移動が2回以上続く
+    (3行以上の階段)遷移だけを有効とする。
+    """
+    if is_dp or grid <= 0 or len(rows) < 3:
+        return 0.0
+
+    directions: list[int] = []
+    eligible = 0
+
+    def key_set(lanes: list[int]) -> set[int]:
+        return {lane for lane in lanes if 1 <= lane <= 7}
+
+    for i in range(len(rows) - 1):
+        t1, lanes1 = rows[i]
+        t2, lanes2 = rows[i + 1]
+        interval = t2 - t1
+        if not (0.75 * grid <= interval <= 1.30 * grid + 0.003):
+            directions.append(0)
+            continue
+        a = key_set(lanes1)
+        b = key_set(lanes2)
+        if not a or not b:
+            directions.append(0)
+            continue
+        eligible += 1
+        plus = {lane + 1 for lane in a if lane + 1 <= 7}
+        minus = {lane - 1 for lane in a if lane - 1 >= 1}
+        if len(plus) == len(a) and plus == b:
+            directions.append(1)
+        elif len(minus) == len(a) and minus == b:
+            directions.append(-1)
+        else:
+            directions.append(0)
+
+    if eligible <= 0:
+        return 0.0
+
+    marked = 0
+    i = 0
+    while i < len(directions):
+        direction = directions[i]
+        if direction == 0:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(directions) and directions[j] == direction:
+            j += 1
+        run_len = j - i
+        if run_len >= 2:
+            marked += run_len
+        i = j
+    return marked / eligible
+
 def extract_attr_features(path: Path) -> dict[str, Any]:
     """譜面から属性判定用の特徴量を抽出する。ノーツ不足時は ValueError。"""
     notes, is_dp = parse_note_times(path)
@@ -588,6 +669,7 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         tail_sub = subgrid_rate
 
     randa_shapes = _randa_shape_rates(rows, grid, is_dp=is_dp)
+    stair_rate = _staircase_rate(rows, grid, is_dp=is_dp)
 
     return {
         "grid_bpm": round(grid_bpm, 1),
@@ -615,6 +697,7 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         "tail_grid_bpm": round(tail_grid_bpm, 1),
         "tail_chord": round(tail_chord, 3),
         "tail_sub": round(tail_sub, 4),
+        "stair_rate": round(stair_rate, 4),
         **randa_shapes,
     }
 
@@ -894,6 +977,22 @@ def classify_attr(f: dict[str, Any]) -> tuple[int, int, float]:
     return primary, secondary, confidence
 
 
+
+def classify_composite_mask(primary: int, secondary: int, f: dict[str, Any]) -> int:
+    """複合属性の重なりをbit maskで返す。主分類そのものは変更しない。"""
+    cfg = _rule_section("composite")
+    threshold = float(cfg.get("score_threshold", 0.35))
+    scores = _attr_scores(f)
+    mask = 0
+    for code, score in scores.items():
+        if float(score) >= threshold:
+            mask |= attr_bit(code)
+    if primary != ATTR_CODE_UNDECIDED:
+        mask |= attr_bit(primary)
+    if secondary != ATTR_CODE_UNDECIDED:
+        mask |= attr_bit(secondary)
+    return int(mask)
+
 def classify_subcategory(attr: int, f: dict[str, Any]) -> int:
     """主属性に応じた副分類コードを解析ルールパックに従って返す。"""
     cfg = _rule_section("subcategory")
@@ -924,6 +1023,11 @@ def classify_subcategory(attr: int, f: dict[str, Any]) -> int:
         ):
             return SUBCAT_CODES["同時押し微縦連"]
         return SUBCAT_NONE
+    if attr == ATTR_CODES["ディレイ"] and grid >= float(cfg.get("delay_ultra_grid_min", 228.0)):
+        stair_rate = float(f.get("stair_rate") or 0.0)
+        if stair_rate >= float(cfg.get("delay_ultra_stair_rate_min", 0.18)):
+            return SUBCAT_CODES["超高速階段"]
+        return SUBCAT_CODES["超高速乱打"]
     return SUBCAT_NONE
 
 
@@ -955,6 +1059,7 @@ def analyze_attr_file(path: Path) -> dict[str, Any]:
     features["attr2"] = attr2
     features["attr_conf"] = conf
     features["attr_sub"] = classify_subcategory(attr, features)
+    features["composite_mask"] = classify_composite_mask(attr, attr2, features)
     features["practice_low"] = classify_practice_priority(features)
     return features
 
