@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "2.0.60"
+APP_VERSION = "2.0.61"
 
 
 # songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
@@ -137,7 +137,7 @@ LEGACY_MANAGED_ROOT_NAMES = (
     "[oraja-constellator] 動的検索",
     *SPLIT_DYNAMIC_ROOT_NAMES,
 )
-SETTINGS_VERSION = 24
+SETTINGS_VERSION = 25
 DEFAULT_SIMPLE_FILTER_SET_ORDER = ["譜面傾向", "複合属性", "平均密度", "プレイ状況", "クリア状況", "スコア状況"]
 LEGACY_SIMPLE_FILTER_SET_ORDER = ["プレイ状況", "クリア状況", "スコア状況", "平均密度", "譜面傾向"]
 DIFFICULTY_REGISTRY_FILENAME = "difficulty_scale_registry.json"
@@ -596,12 +596,13 @@ FILTER_PACK_ID_PREFIX = "pack:"
 
 # Keep the standard preset IDs so existing ON/OFF settings and generated
 # folder identities survive an upgrade (including old installed filter packs).
+ISOLATION_PRESET_ID = "pack:official-standard:attr-undecided"
 PRACTICE_BUCKETS = {
     "pack:official-standard:attr-16th": 1,
     "pack:official-standard:attr-arm": 2,
     "pack:official-standard:attr-finger": 3,
     "pack:official-standard:attr-delay": 4,
-    "pack:official-standard:attr-undecided": 0,
+    ISOLATION_PRESET_ID: 0,
 }
 PACK_EDITABLE_TYPES = {"int", "float"}
 
@@ -657,7 +658,7 @@ def _filter_pack_preset(pack_id: str, raw: dict[str, Any], source: Path) -> Pres
     return Preset(
         preset_id=preset_id,
         name="隔離枠" if PRACTICE_BUCKETS.get(preset_id) == 0 else name,
-        visible=bool(raw.get("default_enabled", raw.get("visible", True))),
+        visible=preset_id != ISOLATION_PRESET_ID and bool(raw.get("default_enabled", raw.get("visible", True))),
         join=join,
         conditions=conditions,
         group_name=str(raw.get("group_name") or "").strip(),
@@ -1019,6 +1020,12 @@ class AppSettings:
             for key, value in (data.get("simple_preset_enabled", {}) or {}).items()
             if str(key).strip()
         }
+        # Before v25 this flag controlled folder visibility only.
+        if source_version < 25:
+            simple_preset_enabled.pop(ISOLATION_PRESET_ID, None)
+            for preset in presets:
+                if preset.preset_id == ISOLATION_PRESET_ID:
+                    preset.visible = False
         # v1.0.10: 公開画面の「スコア」を「スコア状況」へ統一。
         # 既存利用者の選択状態・並び順も同名へ移行する。
         def _rename_simple_set(value: Any) -> str:
@@ -1105,7 +1112,7 @@ class AppSettings:
             simple_geometry=simple_geometry,
             setup_state=str(data.get("setup_state") or "new"),
             setup_checked_version=str(data.get("setup_checked_version") or ""),
-            isolation_details=bool(data.get("isolation_details", bool(data.get("version")))),
+            isolation_details=bool(data.get("isolation_details", False)),
             quick_geometry=quick_geometry,
             maker_diagnostic_geometry=data.get("maker_diagnostic_geometry", "410x360"),
             update_check_on_startup=bool(data.get("update_check_on_startup", True)),
@@ -1281,7 +1288,7 @@ def apply_first_run_defaults(settings: AppSettings) -> None:
     settings.simple_table_selection_initialized = True
     settings.isolation_details = False
     for preset in settings.presets:
-        enabled = preset.preset_id in PRACTICE_BUCKETS or simple_filter_set_name(preset) in full_sets
+        enabled = bool(PRACTICE_BUCKETS.get(preset.preset_id)) or simple_filter_set_name(preset) in full_sets
         preset.visible = enabled
         settings.simple_preset_enabled[preset.preset_id] = enabled
     settings.setup_state = "pending"
@@ -2022,6 +2029,7 @@ class ViewDefinition:
     preset_group_name: str = ""
     profile_id: str = ""
     profile_name: str = ""
+    isolation_enabled: bool = False
 
 
 @dataclass
@@ -5029,9 +5037,12 @@ def evaluate_preset(
     analysis: dict[str, Any] | None = None,
     density_groups: set[str] | None = None,
     now: int | None = None,
+    isolation_enabled: bool = False,
 ) -> bool:
     bucket = PRACTICE_BUCKETS.get(preset.preset_id)
     if bucket is not None:
+        if not isolation_enabled:
+            return bool(bucket and analysis and not analysis.get("error") and analysis.get("attr") == bucket)
         reasons = isolation_reasons(analysis)
         return bool(reasons) if bucket == 0 else not reasons and (analysis or {}).get("attr") == bucket
     enabled = [c for c in preset.conditions if c.enabled]
@@ -5080,6 +5091,7 @@ def filter_charts(
     scores: dict[str, dict[str, Any]],
     analyses: dict[str, dict[str, Any]] | None = None,
     density_groups_by_key: dict[str, set[str]] | None = None,
+    isolation_enabled: bool = False,
 ) -> dict[str, ChartRef]:
     if preset is None:
         return dict(charts)
@@ -5093,6 +5105,7 @@ def filter_charts(
             score,
             analysis=analysis,
             density_groups=(density_groups_by_key or {}).get(key, set()),
+            isolation_enabled=isolation_enabled,
             now=now,
         ):
             result[key] = chart
@@ -5399,6 +5412,7 @@ def build_views(
             if is_instant_profile
             else visible_presets
         )
+        isolation_enabled = any(p.preset_id == ISOLATION_PRESET_ID for p in base_presets)
         filter_list = [all_preset] + base_presets
         refs_key = ",".join(refs)
         for level_name, level in result_table.levels.items():
@@ -5422,6 +5436,7 @@ def build_views(
                     preset_group_name="" if preset.preset_id == "__all__" else preset.group_name.strip(),
                     profile_id=profile.combination_id,
                     profile_name=profile.name,
+                    isolation_enabled=isolation_enabled,
                 ))
             processed_levels += 1
     if progress:
@@ -5726,13 +5741,17 @@ def condition_predicate_sql(condition: Condition, base_view_id: str) -> str:
     raise ToolError(f"未対応のフィルター項目です: {field_name}")
 
 
-def preset_sql(preset: Preset | None, base_view_id: str) -> str:
+def preset_sql(preset: Preset | None, base_view_id: str, isolation_enabled: bool = False) -> str:
     bucket = PRACTICE_BUCKETS.get(preset.preset_id) if preset is not None else None
     if bucket is not None:
         clean = ("SELECT 1 FROM bmscf_chart_analysis AS a "
-                 "WHERE a.sha256 = lower(song.sha256) AND a.isolation_reasons = 0 "
+                 "WHERE a.sha256 = lower(song.sha256) "
                  "AND COALESCE(a.error,'') = ''")
+        if isolation_enabled:
+            clean += " AND a.isolation_reasons = 0"
         if bucket == 0:
+            if not isolation_enabled:
+                return "0"
             return f"NOT EXISTS ({clean} AND a.attr IN (1,2,3,4))"
         return f"EXISTS ({clean} AND a.attr = {bucket})"
     if preset is None or not preset.conditions:
@@ -5773,7 +5792,7 @@ def base_membership_sql(base_view_id: str) -> str:
 
 
 def leaf_sql(view: ViewDefinition) -> str:
-    return f"({base_membership_sql(view.base_view_id)}) AND ({preset_sql(view.preset, view.base_view_id)})"
+    return f"({base_membership_sql(view.base_view_id)}) AND ({preset_sql(view.preset, view.base_view_id, view.isolation_enabled)})"
 
 
 def _format_random_course_name(
@@ -6859,6 +6878,7 @@ def preview_counts(
             scores,
             analyses=analyses,
             density_groups_by_key=density_groups,
+            isolation_enabled=view.isolation_enabled,
         ))
     return len(views), total, missing_same
 

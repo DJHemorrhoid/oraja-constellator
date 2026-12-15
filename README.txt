@@ -1,4 +1,4 @@
-oraja-constellator v2.0.60
+oraja-constellator v2.0.61
 ==========================
 
 beatorajaの選曲画面に、難易度表の譜面を「腕ガチ」「16分乱打」などの

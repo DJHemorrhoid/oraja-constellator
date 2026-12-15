@@ -27,6 +27,7 @@ except Exception as exc:  # pragma: no cover
 
 from core import (
     load_folder_catalog,
+    ISOLATION_PRESET_ID,
     apply_first_run_defaults,
     saved_setup_tables,
     has_active_filter,
@@ -1017,7 +1018,8 @@ class FilterListEditor(ttk.Frame):
                     variable=enabled,
                     command=lambda p=preset, v=enabled: self._toggle_preset(p, v),
                 ).grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 4))
-                display_name = preset.name
+                is_isolation = preset.preset_id == ISOLATION_PRESET_ID
+                display_name = "隔離枠（対象譜面を隔離する）" if is_isolation else preset.name
                 if preset.group_name and simple_filter_set_name(preset) != preset.group_name:
                     display_name = f"{preset.group_name} / {preset.name}"
                 ttk.Label(row, text=display_name, font=("TkDefaultFont", 9, "bold")).grid(
@@ -1028,7 +1030,14 @@ class FilterListEditor(ttk.Frame):
                 numeric_vars: list[tuple[Condition, tk.StringVar]] = []
                 fixed_parts: list[str] = []
                 numeric_column = 0
-                for condition in preset.conditions:
+                if is_isolation:
+                    details = tk.BooleanVar(value=self.app.settings.isolation_details)
+                    ttk.Checkbutton(
+                        values_frame, text="隔離枠の理由別フォルダーを表示",
+                        variable=details, state="normal" if enabled.get() else "disabled",
+                        command=lambda v=details: self._toggle_isolation_details(v),
+                    ).grid(row=0, column=0, sticky="w")
+                for condition in (() if is_isolation else preset.conditions):
                     info = FIELD_DEFS.get(condition.field, {})
                     label = str(info.get("label", condition.field))
                     if info.get("type") in self.NUMERIC_TYPES:
@@ -1051,7 +1060,7 @@ class FilterListEditor(ttk.Frame):
                         foreground="#666666",
                         wraplength=470 if self.compact else 680,
                     ).grid(row=1 if numeric_column else 0, column=0, columnspan=max(1, numeric_column), sticky="w")
-                if not numeric_vars and not fixed_parts:
+                if not is_isolation and not numeric_vars and not fixed_parts:
                     ttk.Label(values_frame, text="条件なし", foreground="#777777").grid(row=0, column=0, sticky="w")
                 row.columnconfigure(1, weight=1)
                 self.rows.append((preset, enabled, numeric_vars))
@@ -1059,6 +1068,10 @@ class FilterListEditor(ttk.Frame):
                     ttk.Separator(self.scroll.content, orient="horizontal").pack(fill="x", padx=3)
             if set_index + 1 < len(selected):
                 ttk.Separator(self.scroll.content, orient="horizontal").pack(fill="x", padx=3, pady=(5, 1))
+
+    def _toggle_isolation_details(self, var: tk.BooleanVar) -> None:
+        self.app.settings.isolation_details = bool(var.get())
+        self.app.filter_settings_changed(self)
 
     def _toggle_preset(self, preset: Preset, var: tk.BooleanVar) -> None:
         value = bool(var.get())
@@ -2589,12 +2602,6 @@ class MainApp:
         general = ttk.LabelFrame(settings_tab, text="表示・カスタムフォルダー", padding=9)
         general.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
         ttk.Button(general, text="初回セットアップ", command=self.open_setup_wizard).pack(fill="x", pady=(0, 6))
-        details_var = tk.BooleanVar(value=self.settings.isolation_details)
-        def toggle_details():
-            self.settings.isolation_details = details_var.get()
-            self.save_settings_now()
-        ttk.Checkbutton(general, text="隔離枠の理由別フォルダーを表示", variable=details_var,
-                        command=toggle_details).pack(anchor="w")
         ttk.Button(general, text="小型パネルの表示", command=self.quick_panel.show).pack(fill="x", pady=(0, 6))
         ttk.Button(general, text="カスタムフォルダー編集", command=self.show_existing_folder_visibility).pack(fill="x")
 
