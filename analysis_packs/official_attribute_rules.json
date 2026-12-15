@@ -1,11 +1,11 @@
 {
   "format": "bms_filter_attribute_rule_pack",
-  "format_version": 1,
+  "format_version": 2,
   "pack_id": "official_attribute_rules",
   "name": "標準譜面傾向分類ルール",
-  "pack_version": "1.3.0",
+  "pack_version": "2.0.3",
   "feature_schema_version": 6,
-  "description": "16分乱打・腕ガチ・指ガチ微縦連・ディレイの主属性、乱打形状・超高速階段・複合属性を判定する標準分類ルール。",
+  "description": "特徴量からの分類条件・計算式を宣言的な手順として定義。",
   "primary_rule_order": [
     "ude_thick_repeat",
     "yubi_micro",
@@ -27,9 +27,9 @@
   "rules": {
     "ude_thick_repeat": {
       "grid_max": 162.0,
-      "chord_min": 2.85,
-      "micro_chord_min": 0.26,
-      "micro_full_min": 0.06,
+      "chord_min": 2.6,
+      "micro_chord_min": 0.2,
+      "micro_full_min": 0.05,
       "full_alt_min": 0.3,
       "full_rate_min": 0.03
     },
@@ -79,14 +79,14 @@
       "subgrid_min": 0.08
     },
     "ude_dense_low_speed_tail_randa": {
-      "grid_max": 150.0,
+      "grid_max": 130.0,
       "chord_min": 2.5,
       "chord_ge3_min": 0.45,
       "tail_grid_min": 172.0,
       "tail_chord_max": 2.45
     },
     "ude_low_intensity_tail_randa": {
-      "grid_max": 140.0,
+      "grid_max": 130.0,
       "chord_min": 1.9,
       "chord_ge3_min": 0.22,
       "subgrid_max_exclusive": 0.25,
@@ -99,13 +99,13 @@
       "grid_max_exclusive": 228.0
     },
     "randa_middle_speed": {
-      "grid_min": 146.0,
+      "grid_min": 130.0,
       "grid_max_exclusive": 175.0,
       "subgrid_max_exclusive": 0.2,
       "micro_max_exclusive": 0.075
     },
     "ude_low_speed_extended": {
-      "grid_max_exclusive": 150.0,
+      "grid_max": 130.0,
       "chord_min": 2.0,
       "chord_ge3_min": 0.3,
       "micro_max_exclusive": 0.06
@@ -144,6 +144,7 @@
       "chord_width_mixed": 0.6
     },
     "ude": {
+      "low_speed_grid_max": 130.0,
       "grid_ceiling": 162.0,
       "grid_width": 17.0,
       "chord_base": 2.0,
@@ -152,8 +153,8 @@
       "chord_ge3_width": 0.25
     },
     "randa": {
-      "grid_floor": 143.0,
-      "grid_floor_width": 8.0,
+      "grid_floor": 128.0,
+      "grid_floor_width": 2.0,
       "grid_ceiling": 235.0,
       "grid_ceiling_width": 10.0,
       "micro_base": 0.04,
@@ -163,6 +164,7 @@
     }
   },
   "fallback": {
+    "low_grid_ude_grid_max": 130.0,
     "score_threshold": 0.35,
     "low_grid_delay_guard_grid_max_exclusive": 145.0,
     "low_grid_delay_guard_subgrid_min": 0.35,
@@ -214,8 +216,1328 @@
     "stream_max": 10.0
   },
   "release_notes": [
-    "複合属性を主分類とは別のbit maskとして保存し、主属性の排他的な分類は維持。",
-    "ディレイのうちgrid_bpm>=228を超高速帯とし、階段率で「超高速乱打」「超高速階段」を細分類。",
-    "乱打3-3 / 4-2系 / 5-1系の既存特徴量を常設フォルダーの詳細フィルターから利用可能にした。"
+    "厚い同時押しに反復配置が伴う場合を、乱打より優先してガチ押しと判定。",
+    "利用者が低速乱打上限・腕指境界・乱打ディレイ境界を指定可能。"
+  ],
+  "programs": {
+    "_attr_scores": {
+      "args": [
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "cfg",
+          "value": "_rule_section('scores')"
+        },
+        {
+          "op": "assign",
+          "target": "grid",
+          "value": "float(f['grid_bpm'])"
+        },
+        {
+          "op": "assign",
+          "target": "chord",
+          "value": "float(f['avg_chord'])"
+        },
+        {
+          "op": "assign",
+          "target": "ge3",
+          "value": "float(f['chord_ge3'])"
+        },
+        {
+          "op": "assign",
+          "target": "micro",
+          "value": "float(f['micro_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "sub",
+          "value": "float(f['subgrid_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "micro_valid",
+          "value": "micro if grid >= float(cfg.get('micro_valid_grid_min', 140.0)) else 0.0"
+        },
+        {
+          "op": "assign",
+          "target": "yubi",
+          "value": "cfg.get('yubi') or {}"
+        },
+        {
+          "op": "assign",
+          "target": "delay",
+          "value": "cfg.get('delay') or {}"
+        },
+        {
+          "op": "assign",
+          "target": "ude",
+          "value": "cfg.get('ude') or {}"
+        },
+        {
+          "op": "assign",
+          "target": "randa",
+          "value": "cfg.get('randa') or {}"
+        },
+        {
+          "op": "assign",
+          "target": "scores",
+          "value": "{}"
+        },
+        {
+          "op": "assign",
+          "target": "scores[ATTR_CODES['指ガチ微縦連']]",
+          "value": "_clip((micro_valid - float(yubi.get('micro_base', 0.035))) / float(yubi.get('micro_width', 0.06))) * _clip((float(yubi.get('grid_ceiling', 215.0)) - grid) / float(yubi.get('grid_width', 15.0)))"
+        },
+        {
+          "op": "assign",
+          "target": "scores[ATTR_CODES['ディレイ']]",
+          "value": "max(_clip((grid - float(delay.get('grid_base', 210.0))) / float(delay.get('grid_width', 22.0))) * _clip((float(delay.get('chord_ceiling_fast', 2.7)) - chord) / float(delay.get('chord_width_fast', 0.5))), _clip((sub - float(delay.get('subgrid_base', 0.1))) / float(delay.get('subgrid_width', 0.13))) * _clip((float(delay.get('chord_ceiling_mixed', 2.5)) - chord) / float(delay.get('chord_width_mixed', 0.6))))"
+        },
+        {
+          "op": "assign",
+          "target": "scores[ATTR_CODES['腕ガチ']]",
+          "value": "_clip((float(ude.get('grid_ceiling', 162.0)) - grid) / float(ude.get('grid_width', 17.0))) * max(_clip((chord - float(ude.get('chord_base', 2.0))) / float(ude.get('chord_width', 0.6))), _clip((ge3 - float(ude.get('chord_ge3_base', 0.25))) / float(ude.get('chord_ge3_width', 0.25))))"
+        },
+        {
+          "op": "if",
+          "condition": "grid > float(ude.get('low_speed_grid_max', 130.0))",
+          "then": [
+            {
+              "op": "assign",
+              "target": "scores[ATTR_CODES['腕ガチ']]",
+              "value": "0.0"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "assign",
+          "target": "scores[ATTR_CODES['16分乱打']]",
+          "value": "_clip((grid - float(randa.get('grid_floor', 143.0))) / float(randa.get('grid_floor_width', 8.0))) * _clip((float(randa.get('grid_ceiling', 235.0)) - grid) / float(randa.get('grid_ceiling_width', 10.0))) * (1.0 - _clip((micro_valid - float(randa.get('micro_base', 0.04))) / float(randa.get('micro_width', 0.07)))) * (1.0 - _clip((sub - float(randa.get('subgrid_base', 0.18))) / float(randa.get('subgrid_width', 0.1))))"
+        },
+        {
+          "op": "if",
+          "condition": "grid < param('randa_delay_bpm') and sub <= 0.10",
+          "then": [
+            {
+              "op": "assign",
+              "target": "scores[ATTR_CODES['ディレイ']]",
+              "value": "0.0"
+            }
+          ]
+        },
+        {
+          "op": "return",
+          "value": "scores"
+        }
+      ]
+    },
+    "_matches_primary_rule": {
+      "args": [
+        "rule_id",
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "rules",
+          "value": "_rule_section('rules')"
+        },
+        {
+          "op": "assign",
+          "target": "c",
+          "value": "rules.get(rule_id) or {}"
+        },
+        {
+          "op": "assign",
+          "target": "grid",
+          "value": "float(f['grid_bpm'])"
+        },
+        {
+          "op": "assign",
+          "target": "chord",
+          "value": "float(f['avg_chord'])"
+        },
+        {
+          "op": "assign",
+          "target": "ge3",
+          "value": "float(f['chord_ge3'])"
+        },
+        {
+          "op": "assign",
+          "target": "micro",
+          "value": "float(f['micro_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "sub",
+          "value": "float(f['subgrid_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "m_chord",
+          "value": "float(f.get('micro_chord') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "m_full",
+          "value": "float(f.get('micro_full') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "full_alt",
+          "value": "float(f.get('full_alt_rate') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "full_rate",
+          "value": "float(f.get('full_rate') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "tail_grid",
+          "value": "float(f.get('tail_grid_bpm') or grid)"
+        },
+        {
+          "op": "assign",
+          "target": "tail_chord",
+          "value": "float(f.get('tail_chord') or chord)"
+        },
+        {
+          "op": "assign",
+          "target": "tail_sub",
+          "value": "float(f.get('tail_sub') or sub)"
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'ude_thick_repeat'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "grid <= float(c['grid_max']) and chord >= float(c['chord_min']) and (m_chord >= float(c['micro_chord_min']) or m_full >= float(c['micro_full_min']) or (full_alt >= float(c['full_alt_min']) and full_rate >= float(c['full_rate_min'])))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['腕ガチ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'yubi_micro'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "micro >= float(c['micro_min']) and float(c['grid_min']) <= grid <= float(c['grid_max'])"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['指ガチ微縦連'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'yubi_mid_band_ext'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "repeat_sum",
+              "value": "float(f.get('micro_thin') or 0.0) + m_chord + m_full"
+            },
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "micro >= float(c['micro_min']) and float(c['grid_min']) <= grid <= float(c['grid_max']) and (sub < float(c['subgrid_max_exclusive'])) and (repeat_sum >= float(c['repeat_sum_min']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['指ガチ微縦連'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'yubi_low_speed_micro'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "micro >= float(c['micro_min']) and float(c['grid_min']) <= grid < float(c['grid_max_exclusive']) and (m_chord <= float(c['micro_chord_max']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['指ガチ微縦連'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'yubi_regular_chord'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "repeat_sum",
+              "value": "m_chord + m_full"
+            },
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "float(c['grid_min']) <= grid < float(c['grid_max_exclusive']) and chord >= float(c['chord_min']) and (ge3 >= float(c['chord_ge3_min'])) and (sub < float(c['subgrid_max_exclusive'])) and (m_chord < float(c['micro_chord_max_exclusive'])) and (micro >= float(c.get('micro_min', 0.0))) and (repeat_sum >= float(c.get('repeat_sum_min', 0.0)))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['指ガチ微縦連'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'delay_high_speed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "grid >= float(c['grid_min'])"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['ディレイ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'delay_low_speed_offgrid'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "sub >= float(c['subgrid_min']) and chord <= float(c['chord_max'])"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['ディレイ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'delay_mixed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "sub >= float(c['subgrid_min']) and chord <= float(c['chord_max']) and (grid >= float(c['grid_min']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['ディレイ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'delay_tail'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "tail_sub >= float(c['tail_sub_min']) and sub >= float(c['subgrid_min']) and (chord <= float(c['chord_max'])) and (grid >= float(c['grid_min']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['ディレイ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'delay_thin_high_speed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "grid >= float(c['grid_min']) and chord <= float(c['chord_max']) and (sub >= float(c['subgrid_min']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['ディレイ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id in {'ude_dense_low_speed_tail_randa', 'ude_low_intensity_tail_randa'}",
+          "then": [
+            {
+              "op": "if",
+              "condition": "rule_id == 'ude_dense_low_speed_tail_randa'",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "ok",
+                  "value": "grid <= float(c['grid_max']) and (chord >= float(c['chord_min']) or ge3 >= float(c['chord_ge3_min']))"
+                }
+              ],
+              "else": [
+                {
+                  "op": "assign",
+                  "target": "ok",
+                  "value": "grid <= float(c['grid_max']) and chord >= float(c['chord_min']) and (ge3 >= float(c['chord_ge3_min'])) and (sub < float(c['subgrid_max_exclusive'])) and (micro < float(c['micro_max_exclusive']))"
+                }
+              ]
+            },
+            {
+              "op": "if",
+              "condition": "not ok",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "ATTR_CODE_UNDECIDED"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "assign",
+              "target": "tail_is_randa",
+              "value": "tail_grid >= float(c['tail_grid_min']) and tail_chord <= float(c['tail_chord_max'])"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['16分乱打'] if tail_is_randa else ATTR_CODES['腕ガチ']"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'randa_high_speed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "float(c['grid_min']) <= grid < float(c['grid_max_exclusive'])"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['16分乱打'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'randa_middle_speed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "float(c['grid_min']) <= grid < float(c['grid_max_exclusive']) and sub < float(c['subgrid_max_exclusive']) and (micro < float(c['micro_max_exclusive']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['16分乱打'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'ude_low_speed_extended'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "(grid <= float(c['grid_max']) if 'grid_max' in c else grid < float(c['grid_max_exclusive'])) and chord >= float(c['chord_min']) and (ge3 >= float(c['chord_ge3_min'])) and (micro < float(c['micro_max_exclusive']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['腕ガチ'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "rule_id == 'randa_thin_low_speed'",
+          "then": [
+            {
+              "op": "assign",
+              "target": "ok",
+              "value": "float(c['grid_min']) <= grid < float(c['grid_max_exclusive']) and chord < float(c['chord_max_exclusive']) and (sub < float(c['subgrid_max_exclusive'])) and (micro < float(c['micro_max_exclusive']))"
+            },
+            {
+              "op": "return",
+              "value": "ATTR_CODES['16分乱打'] if ok else ATTR_CODE_UNDECIDED"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "return",
+          "value": "ATTR_CODE_UNDECIDED"
+        }
+      ]
+    },
+    "classify_attr": {
+      "args": [
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "pack",
+          "value": "get_active_rule_pack()"
+        },
+        {
+          "op": "assign",
+          "target": "grid",
+          "value": "float(f['grid_bpm'])"
+        },
+        {
+          "op": "assign",
+          "target": "chord",
+          "value": "float(f['avg_chord'])"
+        },
+        {
+          "op": "assign",
+          "target": "ge3",
+          "value": "float(f['chord_ge3'])"
+        },
+        {
+          "op": "assign",
+          "target": "micro",
+          "value": "float(f['micro_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "sub",
+          "value": "float(f['subgrid_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "m_chord",
+          "value": "float(f.get('micro_chord') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "tail_grid",
+          "value": "float(f.get('tail_grid_bpm') or grid)"
+        },
+        {
+          "op": "assign",
+          "target": "tail_chord",
+          "value": "float(f.get('tail_chord') or chord)"
+        },
+        {
+          "op": "assign",
+          "target": "primary",
+          "value": "ATTR_CODE_UNDECIDED"
+        },
+        {
+          "op": "for",
+          "target": "raw_rule_id",
+          "iter": "pack.get('primary_rule_order') or []",
+          "body": [
+            {
+              "op": "assign",
+              "target": "primary",
+              "value": "_matches_primary_rule(str(raw_rule_id), f)"
+            },
+            {
+              "op": "if",
+              "condition": "primary != ATTR_CODE_UNDECIDED",
+              "then": [
+                {
+                  "op": "break"
+                }
+              ],
+              "else": []
+            }
+          ]
+        },
+        {
+          "op": "if",
+          "condition": "primary in (2, 3) and raw_rule_id in ['ude_thick_repeat', 'yubi_micro', 'yubi_mid_band_ext', 'yubi_low_speed_micro', 'yubi_regular_chord']",
+          "then": [
+            {
+              "op": "assign",
+              "target": "primary",
+              "value": "2 if grid <= param('gachi_boundary_bpm') else 3"
+            }
+          ]
+        },
+        {
+          "op": "assign",
+          "target": "scores",
+          "value": "_attr_scores(f)"
+        },
+        {
+          "op": "assign",
+          "target": "fallback",
+          "value": "_rule_section('fallback')"
+        },
+        {
+          "op": "if",
+          "condition": "primary == ATTR_CODE_UNDECIDED",
+          "then": [
+            {
+              "op": "assign",
+              "target": "best_code",
+              "value": "max(scores, key=lambda code: scores[code])"
+            },
+            {
+              "op": "if",
+              "condition": "scores[best_code] >= float(fallback.get('score_threshold', 0.35))",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "primary",
+                  "value": "best_code"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "if",
+              "condition": "primary == ATTR_CODES['ディレイ'] and grid < float(fallback.get('low_grid_delay_guard_grid_max_exclusive', 145.0)) and (not (sub >= float(fallback.get('low_grid_delay_guard_subgrid_min', 0.35)) and chord <= float(fallback.get('low_grid_delay_guard_chord_max', 2.05))))",
+              "then": [
+                {
+                  "op": "if",
+                  "condition": "grid <= float(fallback.get('low_grid_ude_grid_max', 130.0)) and chord >= float(fallback.get('low_grid_ude_chord_min', 2.0)) and (ge3 >= float(fallback.get('low_grid_ude_chord_ge3_min', 0.3))) and (micro < float(fallback.get('low_grid_ude_micro_max_exclusive', 0.06)))",
+                  "then": [
+                    {
+                      "op": "assign",
+                      "target": "primary",
+                      "value": "ATTR_CODES['腕ガチ']"
+                    }
+                  ],
+                  "else": [
+                    {
+                      "op": "assign",
+                      "target": "primary",
+                      "value": "ATTR_CODE_UNDECIDED"
+                    }
+                  ]
+                }
+              ],
+              "else": []
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "primary == ATTR_CODES['16分乱打'] and grid > 130 and float(f.get('key_repeat_share') or 0) >= 0.10 and float(f.get('key_repeat_periods') or 0) >= 3",
+          "then": [
+            {
+              "op": "assign",
+              "target": "primary",
+              "value": "ATTR_CODES['腕ガチ'] if grid <= param('gachi_boundary_bpm') else ATTR_CODES['指ガチ微縦連']"
+            }
+          ]
+        },
+        {
+          "op": "if",
+          "condition": "primary == ATTR_CODES['腕ガチ'] and f.get('key_repeat_share') != None and f.get('key_repeat_share') < 0.02 and float(f.get('randa_33_rate') or 0) >= 0.50 and micro < 0.02 and sub < 0.10",
+          "then": [
+            {
+              "op": "assign",
+              "target": "primary",
+              "value": "ATTR_CODES['16分乱打']"
+            }
+          ]
+        },
+        {
+          "op": "assign",
+          "target": "primary_score",
+          "value": "scores.get(primary, 0.0) if primary else 0.0"
+        },
+        {
+          "op": "if",
+          "condition": "primary and primary_score < float(fallback.get('rule_primary_score_floor', 0.5))",
+          "then": [
+            {
+              "op": "assign",
+              "target": "primary_score",
+              "value": "float(fallback.get('rule_primary_score_floor', 0.5))"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "assign",
+          "target": "secondary_cfg",
+          "value": "_rule_section('secondary')"
+        },
+        {
+          "op": "assign",
+          "target": "secondary",
+          "value": "ATTR_CODE_UNDECIDED"
+        },
+        {
+          "op": "assign",
+          "target": "secondary_score",
+          "value": "0.0"
+        },
+        {
+          "op": "for",
+          "target": "(code, score)",
+          "iter": "sorted(scores.items(), key=lambda item: -item[1])",
+          "body": [
+            {
+              "op": "if",
+              "condition": "code != primary and score >= float(secondary_cfg.get('score_threshold', 0.35))",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "secondary",
+                  "value": "code"
+                },
+                {
+                  "op": "assign",
+                  "target": "secondary_score",
+                  "value": "score"
+                },
+                {
+                  "op": "break"
+                }
+              ],
+              "else": []
+            }
+          ]
+        },
+        {
+          "op": "if",
+          "condition": "secondary == ATTR_CODE_UNDECIDED and primary != ATTR_CODE_UNDECIDED",
+          "then": [
+            {
+              "op": "assign",
+              "target": "randa",
+              "value": "ATTR_CODES['16分乱打']"
+            },
+            {
+              "op": "assign",
+              "target": "yubi",
+              "value": "ATTR_CODES['指ガチ微縦連']"
+            },
+            {
+              "op": "assign",
+              "target": "delay",
+              "value": "ATTR_CODES['ディレイ']"
+            },
+            {
+              "op": "assign",
+              "target": "ude",
+              "value": "ATTR_CODES['腕ガチ']"
+            },
+            {
+              "op": "if",
+              "condition": "primary == randa and micro >= float(secondary_cfg.get('randa_yubi_micro_min', 0.02)) and (grid <= float(secondary_cfg.get('randa_yubi_grid_max', 210.0)))",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "secondary",
+                  "value": "yubi"
+                }
+              ],
+              "else": [
+                {
+                  "op": "if",
+                  "condition": "primary == randa and sub >= float(secondary_cfg.get('randa_delay_subgrid_min', 0.12))",
+                  "then": [
+                    {
+                      "op": "assign",
+                      "target": "secondary",
+                      "value": "delay"
+                    }
+                  ],
+                  "else": [
+                    {
+                      "op": "if",
+                      "condition": "primary == delay and float(secondary_cfg.get('delay_randa_grid_min', 175.0)) <= grid < float(secondary_cfg.get('delay_randa_grid_max_exclusive', 228.0)) and (sub < float(secondary_cfg.get('delay_randa_subgrid_max_exclusive', 0.35)))",
+                      "then": [
+                        {
+                          "op": "assign",
+                          "target": "secondary",
+                          "value": "randa"
+                        }
+                      ],
+                      "else": [
+                        {
+                          "op": "if",
+                          "condition": "primary == ude and grid < float(secondary_cfg.get('ude_yubi_grid_max_exclusive', 146.0)) and (micro >= float(secondary_cfg.get('ude_yubi_micro_min', 0.1)) or m_chord >= float(secondary_cfg.get('ude_yubi_micro_chord_min', 0.15)))",
+                          "then": [
+                            {
+                              "op": "assign",
+                              "target": "secondary",
+                              "value": "yubi"
+                            }
+                          ],
+                          "else": [
+                            {
+                              "op": "if",
+                              "condition": "primary == ude and tail_grid >= float(secondary_cfg.get('ude_randa_tail_grid_min', 165.0)) and (tail_chord <= float(secondary_cfg.get('ude_randa_tail_chord_max', 2.6)))",
+                              "then": [
+                                {
+                                  "op": "assign",
+                                  "target": "secondary",
+                                  "value": "randa"
+                                }
+                              ],
+                              "else": [
+                                {
+                                  "op": "if",
+                                  "condition": "primary == yubi and chord >= float(secondary_cfg.get('yubi_ude_chord_min', 2.7))",
+                                  "then": [
+                                    {
+                                      "op": "assign",
+                                      "target": "secondary",
+                                      "value": "ude"
+                                    }
+                                  ],
+                                  "else": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "op": "if",
+              "condition": "secondary != ATTR_CODE_UNDECIDED",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "secondary_score",
+                  "value": "max(secondary_score, scores.get(secondary, 0.0), float(secondary_cfg.get('explicit_score_floor', 0.35)))"
+                }
+              ],
+              "else": []
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "assign",
+          "target": "confidence_cfg",
+          "value": "_rule_section('confidence')"
+        },
+        {
+          "op": "if",
+          "condition": "primary == ATTR_CODE_UNDECIDED",
+          "then": [
+            {
+              "op": "assign",
+              "target": "confidence",
+              "value": "0.0"
+            }
+          ],
+          "else": [
+            {
+              "op": "assign",
+              "target": "confidence",
+              "value": "round(_clip(primary_score - secondary_score * float(confidence_cfg.get('secondary_weight', 0.5)), float(confidence_cfg.get('minimum', 0.05)), float(confidence_cfg.get('maximum', 1.0))), 3)"
+            }
+          ]
+        },
+        {
+          "op": "return",
+          "value": "(primary, secondary, confidence)"
+        }
+      ]
+    },
+    "classify_composite_mask": {
+      "args": [
+        "primary",
+        "secondary",
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "cfg",
+          "value": "_rule_section('composite')"
+        },
+        {
+          "op": "assign",
+          "target": "threshold",
+          "value": "float(cfg.get('score_threshold', 0.35))"
+        },
+        {
+          "op": "assign",
+          "target": "scores",
+          "value": "_attr_scores(f)"
+        },
+        {
+          "op": "assign",
+          "target": "mask",
+          "value": "0"
+        },
+        {
+          "op": "for",
+          "target": "(code, score)",
+          "iter": "scores.items()",
+          "body": [
+            {
+              "op": "if",
+              "condition": "float(score) >= threshold",
+              "then": [
+                {
+                  "op": "assign",
+                  "target": "mask",
+                  "value": "mask | attr_bit(code)"
+                }
+              ],
+              "else": []
+            }
+          ]
+        },
+        {
+          "op": "if",
+          "condition": "primary != ATTR_CODE_UNDECIDED",
+          "then": [
+            {
+              "op": "assign",
+              "target": "mask",
+              "value": "mask | attr_bit(primary)"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "secondary != ATTR_CODE_UNDECIDED",
+          "then": [
+            {
+              "op": "assign",
+              "target": "mask",
+              "value": "mask | attr_bit(secondary)"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "return",
+          "value": "int(mask)"
+        }
+      ]
+    },
+    "classify_subcategory": {
+      "args": [
+        "attr",
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "cfg",
+          "value": "_rule_section('subcategory')"
+        },
+        {
+          "op": "assign",
+          "target": "grid",
+          "value": "float(f['grid_bpm'])"
+        },
+        {
+          "op": "assign",
+          "target": "chord",
+          "value": "float(f['avg_chord'])"
+        },
+        {
+          "op": "assign",
+          "target": "micro",
+          "value": "float(f['micro_rate'])"
+        },
+        {
+          "op": "assign",
+          "target": "m_chord",
+          "value": "float(f.get('micro_chord') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "full_rate",
+          "value": "float(f.get('full_rate') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "full_alt",
+          "value": "float(f.get('full_alt_rate') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "long_jack",
+          "value": "float(f.get('long_jack_rate') or 0.0)"
+        },
+        {
+          "op": "if",
+          "condition": "attr == ATTR_CODES['16分乱打']",
+          "then": [
+            {
+              "op": "return",
+              "value": "SUBCAT_CODES['高速乱打'] if grid >= float(cfg.get('randa_high_speed_grid_min', 195.0)) else SUBCAT_CODES['中速乱打']"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "attr == ATTR_CODES['腕ガチ']",
+          "then": [
+            {
+              "op": "if",
+              "condition": "full_rate < float(cfg.get('ude_full_rate_none_max_exclusive', 0.015))",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "SUBCAT_CODES['全押しなし']"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "if",
+              "condition": "full_alt >= float(cfg.get('ude_full_alt_min', 0.5))",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "SUBCAT_CODES['全押し交互']"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "return",
+              "value": "SUBCAT_CODES['全押し多用']"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "attr == ATTR_CODES['指ガチ微縦連']",
+          "then": [
+            {
+              "op": "if",
+              "condition": "long_jack >= float(cfg.get('yubi_long_jack_min', 0.008))",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "SUBCAT_CODES['長縦連混じり']"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "if",
+              "condition": "chord >= float(cfg.get('yubi_chord_min', 2.4)) or (micro > 0 and m_chord >= float(cfg.get('yubi_micro_chord_ratio_min', 0.5)) * micro)",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "SUBCAT_CODES['同時押し微縦連']"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "return",
+              "value": "SUBCAT_NONE"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "attr == ATTR_CODES['ディレイ'] and grid >= float(cfg.get('delay_ultra_grid_min', 228.0))",
+          "then": [
+            {
+              "op": "assign",
+              "target": "stair_rate",
+              "value": "float(f.get('stair_rate') or 0.0)"
+            },
+            {
+              "op": "if",
+              "condition": "stair_rate >= float(cfg.get('delay_ultra_stair_rate_min', 0.18))",
+              "then": [
+                {
+                  "op": "return",
+                  "value": "SUBCAT_CODES['超高速階段']"
+                }
+              ],
+              "else": []
+            },
+            {
+              "op": "return",
+              "value": "SUBCAT_CODES['超高速乱打']"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "return",
+          "value": "SUBCAT_NONE"
+        }
+      ]
+    },
+    "classify_practice_priority": {
+      "args": [
+        "f"
+      ],
+      "steps": [
+        {
+          "op": "assign",
+          "target": "cfg",
+          "value": "_rule_section('practice_low')"
+        },
+        {
+          "op": "assign",
+          "target": "duration",
+          "value": "float(f.get('chart_seconds') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "recovery",
+          "value": "float(f.get('recovery_sec') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "last_kill",
+          "value": "float(f.get('last_kill') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "d10",
+          "value": "float(f.get('d10') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "avg_density",
+          "value": "float(f.get('avg_density') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "stream",
+          "value": "float(f.get('stream_sec') or 0.0)"
+        },
+        {
+          "op": "assign",
+          "target": "duration_min",
+          "value": "float(cfg.get('duration_min', 60.0))"
+        },
+        {
+          "op": "if",
+          "condition": "duration >= duration_min and recovery / max(duration, 1.0) >= float(cfg.get('recovery_ratio_min', 0.4))",
+          "then": [
+            {
+              "op": "return",
+              "value": "1"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "last_kill >= float(cfg.get('last_kill_min', 2.0))",
+          "then": [
+            {
+              "op": "return",
+              "value": "1"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "avg_density > 0 and d10 / avg_density >= float(cfg.get('burst_density_ratio_min', 2.3))",
+          "then": [
+            {
+              "op": "return",
+              "value": "1"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "if",
+          "condition": "stream <= float(cfg.get('stream_max', 10.0)) and duration >= duration_min",
+          "then": [
+            {
+              "op": "return",
+              "value": "1"
+            }
+          ],
+          "else": []
+        },
+        {
+          "op": "return",
+          "value": "0"
+        }
+      ]
+    }
+  },
+  "symbols": {
+    "ATTR_CODES": {
+      "16分乱打": 1,
+      "腕ガチ": 2,
+      "指ガチ微縦連": 3,
+      "ディレイ": 4
+    },
+    "ATTR_CODE_UNDECIDED": 0,
+    "SUBCAT_CODES": {
+      "中速乱打": 1,
+      "高速乱打": 2,
+      "全押しなし": 11,
+      "全押し交互": 12,
+      "全押し多用": 13,
+      "長縦連混じり": 21,
+      "同時押し微縦連": 22,
+      "超高速乱打": 31,
+      "超高速階段": 32
+    },
+    "SUBCAT_NONE": 0
+  },
+  "parameters": {
+    "low_speed_randa_bpm": {
+      "default": 130.0,
+      "min": 1.0,
+      "max": 1000.0
+    },
+    "gachi_boundary_bpm": {
+      "default": 145.0,
+      "min": 1.0,
+      "max": 1000.0
+    },
+    "randa_delay_bpm": {
+      "default": 240.0,
+      "min": 1.0,
+      "max": 1000.0
+    }
+  },
+  "parameter_constraints": [
+    "param('low_speed_randa_bpm') <= param('gachi_boundary_bpm') < param('randa_delay_bpm')"
+  ],
+  "parameter_bindings": [
+    {
+      "path": [
+        "rules",
+        "ude_dense_low_speed_tail_randa",
+        "grid_max"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "rules",
+        "ude_low_intensity_tail_randa",
+        "grid_max"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "rules",
+        "ude_low_speed_extended",
+        "grid_max"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "rules",
+        "randa_middle_speed",
+        "grid_min"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "scores",
+        "ude",
+        "low_speed_grid_max"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "fallback",
+        "low_grid_ude_grid_max"
+      ],
+      "value": "param('low_speed_randa_bpm')"
+    },
+    {
+      "path": [
+        "scores",
+        "randa",
+        "grid_floor"
+      ],
+      "value": "param('low_speed_randa_bpm') - 2"
+    },
+    {
+      "path": [
+        "scores",
+        "randa",
+        "grid_floor_width"
+      ],
+      "value": "2"
+    },
+    {
+      "path": [
+        "rules",
+        "delay_high_speed",
+        "grid_min"
+      ],
+      "value": "param('randa_delay_bpm')"
+    },
+    {
+      "path": [
+        "rules",
+        "randa_high_speed",
+        "grid_max_exclusive"
+      ],
+      "value": "param('randa_delay_bpm')"
+    },
+    {
+      "path": [
+        "secondary",
+        "delay_randa_grid_max_exclusive"
+      ],
+      "value": "param('randa_delay_bpm')"
+    },
+    {
+      "path": [
+        "subcategory",
+        "delay_ultra_grid_min"
+      ],
+      "value": "param('randa_delay_bpm')"
+    },
+    {
+      "path": [
+        "rules",
+        "randa_middle_speed",
+        "grid_max_exclusive"
+      ],
+      "value": "min(175, param('randa_delay_bpm'))"
+    }
   ]
 }

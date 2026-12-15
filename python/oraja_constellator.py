@@ -26,6 +26,10 @@ except Exception as exc:  # pragma: no cover
     raise
 
 from core import (
+    load_folder_catalog,
+    apply_first_run_defaults,
+    saved_setup_tables,
+    has_active_filter,
     APP_NAME,
     APP_VERSION,
     MANAGED_ROOT_NAME,
@@ -65,6 +69,7 @@ from core import (
     validate_combination_graph,
     detect_environment,
     list_player_names,
+    recommended_player_name,
     difficulty_registry_path,
     difficulty_registry_sources,
     difficulty_scale_summary,
@@ -112,6 +117,7 @@ from attribute_rule_pack import (
     get_active_rule_pack_info,
     load_rule_pack_file,
     reload_active_rule_pack,
+    set_user_parameters,
 )
 from updater import (
     UpdateError,
@@ -127,6 +133,8 @@ from dynamic_selector import (
     DEFAULT_PORT as DYNAMIC_SELECTOR_PORT,
     DynamicSelectorError,
     DynamicSelectorService,
+    probe_dynamic_selector_server,
+    request_dynamic_selector_stop,
 )
 
 PYTHON_DIR = Path(__file__).resolve().parent
@@ -1526,6 +1534,198 @@ class ExistingFolderVisibilityDialog(tk.Toplevel):
         return "break"
 
 
+class SetupWizard(tk.Toplevel):
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        self.title("初回セットアップ")
+        self.hide_existing = tk.BooleanVar(value=True)
+        app.root.withdraw()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.body = ttk.Frame(self, padding=18)
+        self.body.pack(fill="both", expand=True)
+        self.path = tk.StringVar(value=app.root_var.get())
+        self.player = tk.StringVar(value=app.player_var.get())
+        self.stage = ""
+        self.root_page()
+        self.grab_set()
+
+    def page(self, title):
+        for child in self.body.winfo_children():
+            child.destroy()
+        ttk.Label(self.body, text=title, font=("", 13, "bold")).pack(anchor="w", pady=(0, 10))
+
+    def close(self):
+        if self.stage:
+            if self.stage == "解析":
+                self.app.cancel_analysis()
+            return
+        self.app.wizard = None
+        self.destroy()
+        self.app.root.deiconify()
+        self.app.root.lift()
+
+    def root_page(self):
+        self.stage = ""
+        self.page("1  beatoraja本体を指定")
+        ttk.Label(self.body, text="config_sys.json または config.json があるフォルダーを選んでください。").pack(anchor="w")
+        line = ttk.Frame(self.body)
+        line.pack(fill="x", pady=8)
+        ttk.Entry(line, textvariable=self.path, width=56).pack(side="left", fill="x", expand=True)
+        def browse():
+            path = filedialog.askdirectory(parent=self, initialdir=self.path.get() or None)
+            if path:
+                self.path.set(path)
+                self.player.set("")
+                players()
+        ttk.Button(line, text="参照", command=browse).pack(side="left", padx=4)
+        ttk.Label(self.body, text="プレイヤー").pack(anchor="w")
+        combo = ttk.Combobox(self.body, textvariable=self.player, state="readonly")
+        combo.pack(anchor="w")
+        def players():
+            root = Path(self.path.get())
+            names = list_player_names(root) if self.path.get() and root.is_dir() else []
+            combo.configure(values=names)
+            if self.player.get() not in names:
+                self.player.set(recommended_player_name(root) if names else "")
+        players()
+        line.winfo_children()[0].bind("<FocusOut>", lambda _: players())
+        def load():
+            app = self.app
+            if not self.path.get().strip():
+                return browse()
+            if app.busy:
+                return
+            app.root_var.set(self.path.get().strip())
+            app.player_var.set(self.player.get())
+            app.on_player_selected()
+            self.stage = "読込"
+            next_button.configure(state="disabled", text="難易度表を読込中…")
+            app.load_environment(on_loaded=self.tables_loaded, fetch_missing=True)
+        next_button = ttk.Button(self.body, text="難易度表を読み込む", command=load)
+        next_button.pack(anchor="e", pady=(10, 0))
+
+    def tables_loaded(self, success):
+        self.stage = ""
+        if not success:
+            self.root_page()
+            return
+        self.table_page()
+
+    def table_page(self):
+        self.stage = ""
+        self.page("2  利用する難易度表を選択")
+        ttk.Label(self.body, text="譜面数の多い難易度表を数個選べば十分です。\n多く選ぶほど初回解析に時間がかかる場合があります。", justify="left").pack(anchor="w")
+        tables = [t for t in self.app.tables if not t.error and t.levels]
+        frame = ttk.Frame(self.body)
+        frame.pack(fill="both", expand=True, pady=8)
+        box = tk.Listbox(frame, selectmode="multiple", exportselection=False, width=62, height=12)
+        scroll = ttk.Scrollbar(frame, command=box.yview)
+        box.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        box.pack(fill="both", expand=True)
+        for i, table in enumerate(tables):
+            box.insert("end", f"{table.name}　（{table.chart_count:,}譜面）")
+            if table.table_id in self.app.settings.simple_selected_table_ids:
+                box.selection_set(i)
+        info = ttk.Label(self.body)
+        info.pack(anchor="w")
+        def selection(event=None):
+            ids = box.curselection()
+            count = len(set().union(*(tables[i].all_charts().keys() for i in ids)))
+            info.configure(text=f"{len(ids)}表を選択 / 最大 {count:,}譜面（重複除外）" if tables else
+                           "読み込める難易度表がありません。beatorajaで難易度表を登録・読込後、戻って再読込してください。")
+            start.configure(state="normal" if ids else "disabled")
+        if not has_active_filter(self.app.settings):
+            ttk.Label(self.body, text="有効なフィルターがないため、開始時に基本フィルターセットを適用します。").pack(anchor="w")
+        existing = existing_user_default_folders(self.app.settings, self.app.env.root)
+        ttk.Checkbutton(self.body, text=f"既存のカスタムフォルダー（{len(existing)}件）をすべて非表示にする",
+                        variable=self.hide_existing).pack(anchor="w", pady=(8, 0))
+        ttk.Label(self.body, text="チェックを外すと現在の表示設定を引き継ぎます。非表示にしたフォルダーは\n" +
+                  "［解析・管理］→［カスタムフォルダー編集］から再表示できます。").pack(anchor="w")
+        def begin():
+            if not has_active_filter(self.app.settings):
+                apply_first_run_defaults(self.app.settings)
+                self.app.refresh_simple_filter_sets()
+            self.app.set_simple_selected_tables([tables[i].table_id for i in box.curselection()])
+            self.start()
+        actions = ttk.Frame(self.body)
+        actions.pack(fill="x", pady=(8, 0))
+        ttk.Button(actions, text="戻る", command=self.root_page).pack(side="left")
+        start = ttk.Button(actions, text="解析・DB追記・フォルダー反映を開始", command=begin)
+        start.pack(side="right")
+        box.bind("<<ListboxSelect>>", selection)
+        selection()
+
+    def start(self):
+        app = self.app
+        try:
+            runtime = app.ensure_ready(True, hide_existing=self.hide_existing.get())
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self)
+            return
+        if is_rian_probably_running() and not messagebox.askyesno(APP_NAME, "beatorajaが起動中の可能性があります。反映内容は次回起動から有効です。続けますか？", parent=self):
+            return
+        self.stage = "解析"
+        self.page("3  差分解析 → DBへ追記 → カスタムフォルダーへ反映")
+        for var in (app.progress_stage_var, app.progress_detail_var, app.progress_time_var):
+            ttk.Label(self.body, textvariable=var, wraplength=540).pack(anchor="w")
+        ttk.Progressbar(self.body, variable=app.progress_value_var, maximum=100).pack(fill="x", pady=8)
+        ttk.Label(self.body, textvariable=app.progress_percent_var).pack(anchor="e")
+        self.stop = ttk.Button(self.body, text="解析を中止", command=app.cancel_analysis)
+        self.stop.pack(anchor="e")
+        def analyzed(result, error):
+            if error or app.analysis_cancel_event.is_set():
+                return self.failed("解析を中止しました。完了済みの差分は次回利用できます。" if isinstance(error, AnalysisCancelled) or app.analysis_cancel_event.is_set() else str(error))
+            if not result["analyzed"] and not result["cached"]:
+                return self.failed("解析できた譜面がありません。選択した難易度表の譜面が本体に登録されているか確認してください。")
+            app.append_log(f"初回セットアップ解析: 新規・更新 {result['analyzed']:,} / キャッシュ {result['cached']:,} / ファイルなし {result['missing']:,} / 失敗 {result['failed']:,}")
+            self.stop.configure(state="disabled")
+            self.stage = "DBへ追記"
+            app.start_progress_display(self.stage)
+            app.run_worker(app.merge_pending_results, committed)
+        def committed(result, error):
+            app.finish_progress_display(error is None)
+            app.update_pending_analysis_status()
+            if error:
+                return self.failed(str(error))
+            self.stage = "カスタムフォルダーへ反映"
+            app.start_progress_display(self.stage)
+            def publish():
+                env = app.env
+                ensure_initial_songdata_backup(env.song_db, SONGDATA_BACKUP_DIR)
+                result = generate_all(env, app.tables, runtime, write_json=True, analysis_db=CHART_ANALYSIS_DB,
+                                      update_analysis=False, progress_callback=app.enqueue_progress)
+                ok, detail = validate_default_json(result.folder_json_path)
+                if not ok:
+                    raise ToolError(detail)
+                return result
+            app.run_worker(publish, published)
+        def published(result, error):
+            app.finish_progress_display(error is None)
+            if error:
+                return self.failed(str(error))
+            load_folder_catalog(app.settings, app.env.default_json)
+            app.settings.setup_state = "complete"
+            app.settings.setup_checked_version = APP_VERSION
+            app.save_settings_now()
+            app.refresh_structure()
+            app.set_quick_status("カスタムフォルダーへ反映しました")
+            self.stage = ""
+            self.page("セットアップ完了")
+            ttk.Label(self.body, text="beatorajaを起動（起動中なら再起動）して、選択した難易度表のフォルダーから遊べます。", wraplength=500).pack()
+            ttk.Button(self.body, text="完了", command=self.close).pack(anchor="e", pady=8)
+        app.start_analysis(use_simple=True, automatic=True, on_finished=analyzed)
+        if not app.analysis_running:
+            self.failed("解析を開始できませんでした。対象表と本体フォルダーを確認してください。")
+
+    def failed(self, message):
+        self.stage = ""
+        self.page("セットアップを中断しました")
+        ttk.Label(self.body, text=message, wraplength=540).pack(anchor="w")
+        ttk.Button(self.body, text="難易度表の選択に戻る", command=self.table_page).pack(anchor="e", pady=8)
+
+
 class MainApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -1534,18 +1734,18 @@ class MainApp:
         self.analysis_rule_pack_error = ""
         self.analysis_rule_reclass_error = ""
         self.initial_rule_reclass_stats = {"target": 0, "reclassified": 0, "cached": 0, "skipped": 0}
+        self.settings = load_settings(SETTINGS_PATH)
+        check_setup = (self.settings.setup_checked_version != APP_VERSION
+                       or self.settings.setup_state != "complete")
+        if check_setup:
+            root.withdraw()
         try:
             reload_active_rule_pack(ANALYSIS_RULE_PACK_DIR)
+            set_user_parameters(self.settings.classification_boundaries)
         except Exception as exc:
             self.analysis_rule_pack_error = str(exc)
             LOGGER.exception("譜面傾向の判定設定を読み込めませんでした")
-        if not self.analysis_rule_pack_error:
-            try:
-                self.initial_rule_reclass_stats = reclassify_chart_analysis(CHART_ANALYSIS_DB, force=False)
-            except Exception as exc:
-                self.analysis_rule_reclass_error = str(exc)
-                LOGGER.exception("保存済み特徴量の再分類に失敗しました")
-        self.settings = load_settings(SETTINGS_PATH)
+        self.initial_rule_reclass_pending = not bool(self.analysis_rule_pack_error)
         # 現行UIで管理する生成領域と機能範囲を固定する。
         self.settings.root_folder_name = MANAGED_ROOT_NAME
         # Keep the generated root names learned in earlier runs.  Resetting this
@@ -1563,6 +1763,15 @@ class MainApp:
         self.settings.presets, self.filter_pack_stats = sync_filter_preset_packs(
             self.settings.presets, FILTER_PACK_DIR, preserve_numeric_values=True, pack_only=True
         )
+        self.wizard = None
+        if check_setup:
+            selected = saved_setup_tables(self.settings)
+            self.settings.simple_selected_table_ids = selected
+            self.settings.simple_table_selection_initialized = True
+            if (self.settings.setup_state == "new" and not selected
+                    and not self.settings.simple_filter_set_selection_initialized
+                    and not self.settings.simple_preset_enabled):
+                apply_first_run_defaults(self.settings)
         active_ids = {preset.preset_id for preset in self.settings.presets}
         self.settings.simple_preset_enabled = {
             preset_id: enabled for preset_id, enabled in self.settings.simple_preset_enabled.items()
@@ -1613,7 +1822,7 @@ class MainApp:
         self.simple_filter_set_menu: tk.Menu | None = None
         self.status_var = tk.StringVar(value="beatoraja環境を読み込んでください")
         self.root_var = tk.StringVar(value=self.settings.rian_root)
-        self.player_var = tk.StringVar(value=self.settings.player_name or "player1")
+        self.player_var = tk.StringVar(value=self.settings.player_name)
         self.analysis_target_var = tk.StringVar(value="解析対象: 対象難易度表を選択してください")
         self.pending_analysis_var = tk.StringVar(value="未追記の解析結果: なし")
         self.env_text_var = tk.StringVar(value="未読込")
@@ -1674,6 +1883,7 @@ class MainApp:
         self.quick_panel = QuickPanel(self)
         self.dynamic_selector: DynamicSelectorService | None = None
         self.dynamic_selector_starting = False
+        self.dynamic_selector_server_only_process: subprocess.Popen[Any] | None = None
         self.mobile_selector_status_var = tk.StringVar(value="動的検索パネル: 停止中")
         self.mobile_selector_url_var = tk.StringVar(value="")
         self.dynamic_selector_qr_label: ttk.Label | None = None
@@ -1690,8 +1900,46 @@ class MainApp:
         self.root.after(100, self.poll_worker)
         self.root.after(250, self.poll_progress)
         self.root.after(120, self.poll_update_results)
-        self.try_auto_load()
-        self.root.after(1500, self.maybe_check_updates_on_startup)
+        if check_setup:
+            self.check_saved_setup()
+        else:
+            self.try_auto_load()
+            self.root.after(1500, self.maybe_check_updates_on_startup)
+        self.root.after(300, self.start_initial_rule_reclassification)
+        self.root.after(800, self.refresh_dynamic_selector_status)
+
+    def check_saved_setup(self):
+        root = Path(self.settings.rian_root.strip())
+        if (not self.settings.rian_root.strip() or not self.settings.simple_selected_table_ids
+                or not any((root / name).is_file() for name in ("config_sys.json", "config.json"))):
+            self.finish_setup_check(False)
+            return
+        self.load_environment(on_loaded=self.finish_setup_check)
+
+    def finish_setup_check(self, loaded):
+        ready = False
+        if loaded and self.env and self.env.song_db.is_file():
+            try:
+                self.ensure_ready(True)
+                ready = True
+            except ToolError as exc:
+                self.append_log(f"セットアップの確認: {exc}")
+        self.settings.setup_state = "complete" if ready else "pending"
+        self.settings.setup_checked_version = APP_VERSION
+        self.save_settings_now()
+        if ready:
+            self.root.deiconify()
+            self.root.after(1500, self.maybe_check_updates_on_startup)
+        else:
+            self.root.after_idle(self.open_setup_wizard)
+
+    def open_setup_wizard(self):
+        if self.wizard is not None:
+            self.wizard.lift()
+        elif self.busy:
+            messagebox.showinfo(APP_NAME, "現在の処理が終わってから開いてください。", parent=self.root)
+        else:
+            self.wizard = SetupWizard(self)
 
     def _initial_update_status(self) -> str:
         if self.update_source_error:
@@ -1821,6 +2069,9 @@ class MainApp:
             messagebox.showinfo(APP_NAME, self.update_status_var.get(), parent=self.root)
 
     def update_settings_files(self) -> None:
+        if self.busy or self.analysis_running:
+            messagebox.showinfo(APP_NAME, "実行中の処理が完了してから設定を更新してください。", parent=self.root)
+            return
         if not self.update_manifest:
             self.check_updates(manual=True)
             return
@@ -2243,6 +2494,9 @@ class MainApp:
             dynamic_buttons, text="開始・所属を同期", command=self.start_dynamic_selector
         ).pack(side="left")
         ttk.Button(
+            dynamic_buttons, text="サーバーのみ起動", command=self.start_dynamic_selector_server_only
+        ).pack(side="left", padx=(5, 0))
+        ttk.Button(
             dynamic_buttons, text="PCで開く", command=self.open_dynamic_selector
         ).pack(side="left", padx=5)
         ttk.Button(
@@ -2263,8 +2517,9 @@ class MainApp:
             dynamic_panel,
             text=(
                 "スマホはPCと同じLAN / Wi-Fiへ接続し、表示されたQRコードを読み取ってください。"
+                "［サーバーのみ起動］はGUIを閉じても動的検索/NEXTを使い続けたい場合に使用します。"
+                "停止は後からGUIを開き直して［停止］を押すことでも行えます。"
                 "PIN入力は不要です。初回に固定フォルダーを設置した後はbeatorajaの再起動が必要です。"
-                "以後の条件変更は、対象フォルダーを一度閉じて開き直すと反映されます。"
             ),
             wraplength=980,
             justify="left",
@@ -2296,8 +2551,9 @@ class MainApp:
         ttk.Label(env_frame, text="プレイヤー").grid(row=2, column=0, sticky="w", pady=(5, 0))
         self.player_combo = ttk.Combobox(env_frame, textvariable=self.player_var, state="readonly", width=24)
         self.player_combo.grid(row=2, column=1, sticky="w", padx=6, pady=(5, 0))
-        self.player_combo.configure(values=(self.player_var.get() or "player1",))
-        ttk.Label(env_frame, text="通常はplayer1です", foreground="#666666").grid(
+        self.player_combo.configure(values=((self.player_var.get(),) if self.player_var.get() else ()))
+        self.player_combo.bind("<<ComboboxSelected>>", self.on_player_selected)
+        ttk.Label(env_frame, text="設定から自動読取。複数ある場合は選択", foreground="#666666").grid(
             row=2, column=2, columnspan=2, sticky="w", padx=2, pady=(5, 0)
         )
         ttk.Label(env_frame, textvariable=self.env_text_var, justify="left", foreground="#555555").grid(
@@ -2332,6 +2588,13 @@ class MainApp:
 
         general = ttk.LabelFrame(settings_tab, text="表示・カスタムフォルダー", padding=9)
         general.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
+        ttk.Button(general, text="初回セットアップ", command=self.open_setup_wizard).pack(fill="x", pady=(0, 6))
+        details_var = tk.BooleanVar(value=self.settings.isolation_details)
+        def toggle_details():
+            self.settings.isolation_details = details_var.get()
+            self.save_settings_now()
+        ttk.Checkbutton(general, text="隔離枠の理由別フォルダーを表示", variable=details_var,
+                        command=toggle_details).pack(anchor="w")
         ttk.Button(general, text="小型パネルの表示", command=self.quick_panel.show).pack(fill="x", pady=(0, 6))
         ttk.Button(general, text="カスタムフォルダー編集", command=self.show_existing_folder_visibility).pack(fill="x")
 
@@ -2356,13 +2619,15 @@ class MainApp:
         tendency_group.pack(fill="x")
         ttk.Label(
             tendency_group,
-            text="16分乱打・腕ガチ・指ガチ・ディレイの判定設定です。通常は変更不要です。",
+            text="分類定義と、利用者ごとの速度境界を設定します。",
             foreground="#666666",
         ).pack(anchor="w", pady=(0, 5))
         tendency_buttons = ttk.Frame(tendency_group)
         tendency_buttons.pack(fill="x")
         ttk.Button(tendency_buttons, text="設定を再読込", command=self.reload_analysis_rule_pack).pack(side="left")
         ttk.Button(tendency_buttons, text="フォルダーを開く", command=self.open_analysis_rule_pack_dir).pack(side="left", padx=5)
+        ttk.Button(tendency_group, text="速度境界を設定",
+                   command=self.open_classification_boundaries).pack(anchor="w", pady=(6, 0))
 
         update_frame = ttk.LabelFrame(settings_tab, text="更新", padding=9)
         update_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
@@ -2864,26 +3129,130 @@ class MainApp:
         self.reload_analysis_rule_pack(show_dialog=True)
 
     def reload_analysis_rule_pack(self, show_dialog: bool = True) -> None:
+        if self.busy or self.analysis_running:
+            if show_dialog:
+                messagebox.showinfo(APP_NAME, "処理が完了してから再読込してください。", parent=self.root)
+            else:
+                self.root.after(500, lambda: self.reload_analysis_rule_pack(show_dialog=False))
+            return
         try:
             reload_active_rule_pack(ANALYSIS_RULE_PACK_DIR)
             self.analysis_rule_pack_error = ""
             self.analysis_rule_pack_summary_var.set(self._analysis_rule_pack_summary())
-            stats = reclassify_chart_analysis(CHART_ANALYSIS_DB, force=False)
-            message = (
-                f"譜面傾向の判定設定を再読込しました。\n\n"
-                f"更新した差分: {stats.get('reclassified', 0):,}譜面\n"
-                f"変更なし: {stats.get('cached', 0):,}譜面"
-            )
-            self.append_log(message.replace("\n", " / "))
-            self.set_quick_status(
-                f"譜面傾向設定更新: {stats.get('reclassified', 0):,}譜面へ反映"
-            )
-            if show_dialog:
-                messagebox.showinfo(APP_NAME, message, parent=self.root)
         except Exception as exc:
             self.analysis_rule_pack_error = str(exc)
             self.analysis_rule_pack_summary_var.set(self._analysis_rule_pack_summary())
             messagebox.showerror(APP_NAME, f"譜面傾向の判定設定を読み込めませんでした。\n\n{exc}", parent=self.root)
+            return
+        self.initial_rule_reclass_pending = False
+        self.start_progress_display("分類定義を再読込・再分類")
+
+        def done(stats, error):
+            self.finish_progress_display(error is None, str(error) if error else "")
+            if error:
+                self.append_log("再分類失敗: " + str(error))
+                messagebox.showerror(APP_NAME, f"定義は読み込めましたが、再分類に失敗しました。\n{error}", parent=self.root)
+                return
+            message = (f"譜面傾向の判定設定を再読込しました。\n"
+                       f"再分類: {stats.get('reclassified', 0):,}譜面 / 変更なし: {stats.get('cached', 0):,}譜面\n"
+                       "続けてカスタムフォルダーへ反映してください。")
+            self.append_log(message.replace("\n", " / "))
+            self.set_quick_status(f"再分類: {stats.get('reclassified', 0):,}譜面")
+            if show_dialog:
+                messagebox.showinfo(APP_NAME, message, parent=self.root)
+        self.run_worker(lambda: reclassify_chart_analysis(CHART_ANALYSIS_DB, force=False), done)
+
+    def start_initial_rule_reclassification(self) -> None:
+        if not self.initial_rule_reclass_pending:
+            return
+        if self.busy or self.analysis_running or self.update_checking or self.wizard is not None:
+            self.root.after(500, self.start_initial_rule_reclassification)
+            return
+        self.initial_rule_reclass_pending = False
+        self.start_progress_display("保存済み特徴量を確認・再分類")
+
+        def done(stats, error):
+            self.finish_progress_display(error is None, str(error) if error else "")
+            if error:
+                self.analysis_rule_reclass_error = str(error)
+                self.append_log("保存済み特徴量の再分類に失敗しました: " + str(error))
+                return
+            self.initial_rule_reclass_stats = stats
+            if stats.get("reclassified"):
+                self.append_log(f"判定設定を更新し、{stats['reclassified']:,}譜面を再分類しました。フォルダーへ反映してください。")
+        self.run_worker(lambda: reclassify_chart_analysis(CHART_ANALYSIS_DB, force=False), done)
+
+    def open_classification_boundaries(self) -> None:
+        existing = getattr(self, "classification_boundary_dialog", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        dialog = tk.Toplevel(self.root)
+        self.classification_boundary_dialog = dialog
+        dialog.title("譜面傾向の速度境界")
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        self.classification_boundary_vars = {}
+        current = get_active_rule_pack_info().get("parameters", {})
+        for row, (key, label, default) in enumerate((
+            ("low_speed_randa_bpm", "低速乱打を腕ガチにする上限", 130),
+            ("gachi_boundary_bpm", "腕ガチ／指ガチの境界", 145),
+            ("randa_delay_bpm", "高速乱打／ディレイの境界", 240),
+        )):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=4)
+            var = tk.StringVar(value=str(current.get(key, default)))
+            self.classification_boundary_vars[key] = var
+            ttk.Entry(frame, textvariable=var, width=9).grid(row=row, column=1, padx=8)
+            ttk.Label(frame, text="実質BPM").grid(row=row, column=2)
+        ttk.Label(
+            frame, text="低速上限・腕側は設定値以下、ディレイ側は設定値以上。\n"
+            "純粋乱打は腕／指の境界で振り分けません。\n"
+            "設定は分類定義の更新後も保持されます。",
+            foreground="#666666",
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=10)
+        actions = ttk.Frame(frame)
+        actions.grid(row=4, column=0, columnspan=3, sticky="ew")
+        ttk.Button(actions, text="保存して再分類",
+                   command=self.save_classification_boundaries).pack(side="left")
+        ttk.Button(actions, text="標準値に戻す",
+                   command=lambda: self.save_classification_boundaries(reset=True)).pack(side="left", padx=6)
+        ttk.Button(actions, text="閉じる", command=dialog.destroy).pack(side="right")
+
+    def save_classification_boundaries(self, reset: bool = False) -> None:
+        if self.busy or self.analysis_running or self.update_checking:
+            messagebox.showinfo(APP_NAME, "実行中の処理が完了してから変更してください。", parent=self.root)
+            return
+        previous = dict(self.settings.classification_boundaries)
+        try:
+            values = {} if reset else {
+                key: float(var.get()) for key, var in self.classification_boundary_vars.items()}
+            set_user_parameters(values)
+            self.settings.classification_boundaries = values
+            save_settings(SETTINGS_PATH, self.settings)
+        except Exception as exc:
+            self.settings.classification_boundaries = previous
+            set_user_parameters(previous)
+            messagebox.showerror(APP_NAME, f"境界設定を保存できませんでした。\n\n{exc}", parent=self.root)
+            return
+        current = get_active_rule_pack_info()["parameters"]
+        for key, var in self.classification_boundary_vars.items():
+            var.set(str(current[key]))
+        self.start_progress_display("保存済み特徴量を再分類")
+
+        def done(stats, error):
+            self.finish_progress_display(error is None, str(error) if error else "")
+            if error is not None:
+                messagebox.showerror(APP_NAME, f"設定は保存されましたが、再分類に失敗しました。\n{error}", parent=self.root)
+                return
+            self.append_log(f"分類境界を保存・再分類: {stats['reclassified']:,}譜面")
+            messagebox.showinfo(
+                APP_NAME, f"保存済み特徴量から {stats['reclassified']:,}譜面を再分類しました。\n"
+                "「カスタムフォルダーへ反映」で反映してください。\n"
+                "動的検索サーバーを使用中の場合は、反映後に再起動してください。",
+                parent=self.root)
+        self.run_worker(lambda: reclassify_chart_analysis(CHART_ANALYSIS_DB, force=False), done)
 
     def _filter_pack_summary(self) -> str:
         stats = getattr(self, "filter_pack_stats", {}) or {}
@@ -3372,6 +3741,14 @@ class MainApp:
         self.progress_state_var.set("中止処理中")
         self.append_log("差分解析の中止を受け付けました。安全な区切りで停止します")
 
+    def merge_pending_results(self):
+        result = merge_chart_analysis_db(PENDING_ANALYSIS_DB, CHART_ANALYSIS_DB)
+        try:
+            PENDING_ANALYSIS_DB.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return result
+
     def commit_pending_analysis(self) -> None:
         if self.analysis_running:
             messagebox.showinfo(APP_NAME, "差分解析の完了または中止後にDBへ追記してください", parent=self.root)
@@ -3388,13 +3765,7 @@ class MainApp:
         if self.analysis_commit_button is not None:
             self.analysis_commit_button.configure(state="disabled")
 
-        def task():
-            result = merge_chart_analysis_db(PENDING_ANALYSIS_DB, CHART_ANALYSIS_DB)
-            try:
-                PENDING_ANALYSIS_DB.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return result
+        task = self.merge_pending_results
 
         def done(result: Any, error: Exception | None) -> None:
             self.finish_progress_display(error is None, str(error) if error else "")
@@ -3507,7 +3878,7 @@ class MainApp:
 
     def save_settings_now(self) -> None:
         self.settings.rian_root = self.root_var.get().strip()
-        self.settings.player_name = self.player_var.get().strip() or "player1"
+        self.settings.player_name = self.player_var.get().strip()
         self.settings.current_song_history_path = self.history_path_var.get().strip()
         self.settings.instant_density_table_enabled = bool(self.instant_enabled_var.get())
         self.settings.maker_table_enabled = bool(self.maker_enabled_var.get())
@@ -3527,7 +3898,7 @@ class MainApp:
         try:
             if self.mode == "detailed":
                 self.settings.main_geometry = self.root.geometry()
-            else:
+            elif self.root.state() == "normal":
                 self.settings.simple_geometry = self.root.geometry()
         except Exception:
             pass
@@ -3551,7 +3922,13 @@ class MainApp:
         path = filedialog.askdirectory(title="beatoraja本体フォルダーを選択", initialdir=self.root_var.get() or None)
         if path:
             self.root_var.set(path)
+            self.player_var.set("")
+            self.settings.player_name_explicit = False
             self.refresh_player_choices()
+
+    def on_player_selected(self, _event: object | None = None) -> None:
+        self.settings.player_name = self.player_var.get().strip()
+        self.settings.player_name_explicit = bool(self.settings.player_name)
 
     def refresh_player_choices(self) -> None:
         raw = self.root_var.get().strip()
@@ -3560,10 +3937,12 @@ class MainApp:
         try:
             names = list_player_names(Path(raw))
         except Exception:
-            names = [self.player_var.get().strip() or "player1"]
-        current = self.player_var.get().strip() or self.settings.player_name or "player1"
-        if current not in names:
-            current = names[0] if names else "player1"
+            names = []
+        preferred = (
+            self.player_var.get().strip() or self.settings.player_name
+            if self.settings.player_name_explicit else ""
+        )
+        current = recommended_player_name(Path(raw), preferred)
         if self.player_combo is not None:
             self.player_combo.configure(values=tuple(names))
         self.player_var.set(current)
@@ -3574,6 +3953,8 @@ class MainApp:
             messagebox.showinfo(APP_NAME, "自動検出できませんでした。参照ボタンから選択してください。", parent=self.root)
             return
         self.root_var.set(str(candidates[0]))
+        self.player_var.set("")
+        self.settings.player_name_explicit = False
         self.refresh_player_choices()
         self.load_environment()
 
@@ -3621,6 +4002,12 @@ class MainApp:
     def start_dynamic_selector(self) -> None:
         if self.dynamic_selector_starting:
             return
+        if self.dynamic_selector is None:
+            existing = probe_dynamic_selector_server()
+            if existing is not None:
+                self._show_dynamic_selector_info(existing)
+                self.status_var.set("動的検索サーバーは既に起動しています")
+                return
         if self.dynamic_selector is not None and self.dynamic_selector.running:
             active_ids = [
                 table_id for table_id in self.settings.simple_selected_table_ids
@@ -3700,12 +4087,137 @@ class MainApp:
         if not self.run_worker(task, done):
             self.dynamic_selector_starting = False
 
+    def _show_dynamic_selector_info(self, info: dict[str, Any]) -> None:
+        lan_url = str(info.get("lan_url") or "")
+        local_url = str(info.get("local_url") or "")
+        url = lan_url or local_url
+        mode = str(info.get("run_mode") or "embedded")
+        mode_label = "サーバーのみ" if mode == "server_only" else "GUI連動"
+        self.mobile_selector_status_var.set(
+            f"動的検索パネル: {mode_label} / v{info.get('app_version') or APP_VERSION} / "
+            f"port {info.get('port') or DYNAMIC_SELECTOR_PORT} / PID {info.get('pid') or '-'}"
+        )
+        self.mobile_selector_url_var.set(url)
+        self._set_dynamic_selector_qr(url or None)
+
+    def refresh_dynamic_selector_status(self) -> None:
+        service = self.dynamic_selector
+        if service is not None and service.running:
+            self._show_dynamic_selector_info(service.info())
+            return
+        info = probe_dynamic_selector_server()
+        if info is not None:
+            self._show_dynamic_selector_info(info)
+            return
+        self.mobile_selector_status_var.set("動的検索パネル: 停止中")
+        self.mobile_selector_url_var.set("")
+        self._set_dynamic_selector_qr(None)
+
+    def start_dynamic_selector_server_only(self) -> None:
+        if self.dynamic_selector_starting:
+            return
+        if self.dynamic_selector is not None and self.dynamic_selector.running:
+            self._show_dynamic_selector_info(self.dynamic_selector.info())
+            messagebox.showinfo(
+                APP_NAME,
+                "GUI連動の動的検索サーバーが既に起動しています。\n"
+                "サーバーのみ起動へ切り替える場合は、先に［停止］を押してください。",
+                parent=self.root,
+            )
+            return
+        existing = probe_dynamic_selector_server()
+        if existing is not None:
+            self._show_dynamic_selector_info(existing)
+            self.status_var.set("動的検索サーバーは既に起動しています")
+            return
+        if not self.env:
+            messagebox.showerror(APP_NAME, "先にbeatoraja環境を読み込んでください", parent=self.root)
+            return
+        usable = [table for table in self.tables if not table.error and table.levels]
+        active_ids = [
+            table.table_id for table in usable
+            if table.table_id in set(self.settings.simple_selected_table_ids)
+        ]
+        if not active_ids:
+            messagebox.showerror(
+                APP_NAME,
+                "対象難易度表が1件も使用状態になっていません。\n"
+                "常設フォルダー側で使用する難易度表を1件以上ONにしてください。",
+                parent=self.root,
+            )
+            return
+        self.save_settings_now()
+        script = PYTHON_DIR / "server_only.py"
+        if not script.exists():
+            messagebox.showerror(APP_NAME, f"サーバー起動ファイルが見つかりません: {script}", parent=self.root)
+            return
+
+        self.dynamic_selector_starting = True
+        self.mobile_selector_status_var.set("動的検索パネル: サーバーのみ起動中…")
+        self.mobile_selector_url_var.set("")
+        self._set_dynamic_selector_qr(None)
+
+        def task() -> dict[str, Any]:
+            kwargs: dict[str, Any] = {
+                "cwd": str(APP_DIR),
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = (
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                )
+            else:
+                kwargs["start_new_session"] = True
+            process = subprocess.Popen([sys.executable, str(script)], **kwargs)
+            self.dynamic_selector_server_only_process = process
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                info = probe_dynamic_selector_server(timeout=0.2)
+                if info is not None:
+                    return info
+                code = process.poll()
+                if code is not None:
+                    raise ToolError(
+                        f"サーバーのみ起動に失敗しました（終了コード {code}）。\n"
+                        f"ログを確認してください: {LOG_DIR / 'server_only.log'}"
+                    )
+                time.sleep(0.2)
+            raise ToolError(
+                "サーバーのみ起動の開始を確認できませんでした。\n"
+                f"ログを確認してください: {LOG_DIR / 'server_only.log'}"
+            )
+
+        def done(result: Any, error: Exception | None) -> None:
+            self.dynamic_selector_starting = False
+            if error:
+                self.mobile_selector_status_var.set("動的検索パネル: サーバーのみ起動失敗")
+                messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                return
+            info = dict(result or {})
+            self._show_dynamic_selector_info(info)
+            self.status_var.set("動的検索サーバーをサーバーのみモードで起動しました")
+            self.append_log(
+                f"動的検索サーバーのみ起動: {info.get('lan_url')} / PID {info.get('pid')}"
+            )
+
+        if not self.run_worker(task, done):
+            self.dynamic_selector_starting = False
+
     def open_dynamic_selector(self) -> None:
         service = self.dynamic_selector
-        if service is None or not service.running:
+        if service is not None and service.running:
+            webbrowser.open(service.local_url)
+            return
+        info = probe_dynamic_selector_server()
+        if info is None:
             messagebox.showinfo(APP_NAME, "先に動的検索パネルを開始してください", parent=self.root)
             return
-        webbrowser.open(service.local_url)
+        self._show_dynamic_selector_info(info)
+        webbrowser.open(str(info.get("local_url") or f"http://127.0.0.1:{info.get('port')}/"))
 
     def stop_dynamic_selector(self) -> None:
         service = self.dynamic_selector
@@ -3717,16 +4229,55 @@ class MainApp:
                 LOGGER.exception("動的検索パネルの停止に失敗")
                 messagebox.showerror(APP_NAME, str(exc), parent=self.root)
                 return
-        self.mobile_selector_status_var.set("動的検索パネル: 停止中")
-        self.mobile_selector_url_var.set("")
-        self._set_dynamic_selector_qr(None)
+            self.mobile_selector_status_var.set("動的検索パネル: 停止中")
+            self.mobile_selector_url_var.set("")
+            self._set_dynamic_selector_qr(None)
+            self.status_var.set("動的検索サーバーを停止しました")
+            return
 
-    def load_environment(self) -> None:
+        info = probe_dynamic_selector_server()
+        if info is None:
+            self.mobile_selector_status_var.set("動的検索パネル: 停止中")
+            self.mobile_selector_url_var.set("")
+            self._set_dynamic_selector_qr(None)
+            return
+
+        port = int(info.get("port") or DYNAMIC_SELECTOR_PORT)
+        self.mobile_selector_status_var.set("動的検索パネル: 停止中…")
+
+        def task() -> bool:
+            request_dynamic_selector_stop(port)
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if probe_dynamic_selector_server(start_port=port, port_count=1, timeout=0.15) is None:
+                    return True
+                time.sleep(0.1)
+            return False
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error:
+                self.refresh_dynamic_selector_status()
+                messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                return
+            if not result:
+                self.refresh_dynamic_selector_status()
+                messagebox.showerror(APP_NAME, "停止要求後もサーバーが応答しています", parent=self.root)
+                return
+            self.dynamic_selector_server_only_process = None
+            self.mobile_selector_status_var.set("動的検索パネル: 停止中")
+            self.mobile_selector_url_var.set("")
+            self._set_dynamic_selector_qr(None)
+            self.status_var.set("動的検索サーバーを停止しました")
+            self.append_log(f"動的検索サーバー停止: port {port}")
+
+        self.run_worker(task, done)
+
+    def load_environment(self, *, on_loaded=None, fetch_missing=False) -> None:
         try:
             self.refresh_player_choices()
             self.env = detect_environment(
                 Path(self.root_var.get().strip()),
-                self.player_var.get().strip() or "player1",
+                self.player_var.get().strip() if self.settings.player_name_explicit else None,
             )
             self.settings.rian_root = str(self.env.root)
             self.settings.player_name = self.env.player_name
@@ -3739,32 +4290,40 @@ class MainApp:
                 f"表示設定：{self.env.environment_label} / {self.env.root}（この本体フォルダ専用）"
             )
             self.append_log(f"環境読込: {self.env.environment_label} / {self.env.root}")
+            load_folder_catalog(self.settings, self.env.default_json)
             imported = sync_default_folder_catalog(self.settings, self.env.default_json)
             if imported:
                 self.append_log(f"既存default.json項目を{imported}件取り込み")
             self.refresh_structure()
             self.save_settings_now()
-            self.reload_tables(fetch_missing=False)
+            self.reload_tables(fetch_missing=fetch_missing, on_loaded=on_loaded)
         except Exception as exc:
             self.env = None
             self.env_text_var.set(str(exc))
-            messagebox.showerror(APP_NAME, str(exc), parent=self.root)
+            messagebox.showerror(APP_NAME, str(exc), parent=self.wizard or self.root)
 
-    def reload_tables(self, fetch_missing: bool) -> None:
+            if on_loaded:
+                on_loaded(False)
+
+    def reload_tables(self, fetch_missing: bool, on_loaded=None) -> None:
         if not self.env:
-            messagebox.showerror(APP_NAME, "先にbeatoraja環境を読み込んでください", parent=self.root)
+            messagebox.showerror(APP_NAME, "先にbeatoraja環境を読み込んでください", parent=self.wizard or self.root)
             return
+
+        selected_player = self.player_var.get().strip() or None
 
         def task() -> list[TableInfo]:
             # Re-read config so additions made by rian are reflected.
-            fresh = detect_environment(self.env.root, self.player_var.get().strip() or "player1")
+            fresh = detect_environment(self.env.root, selected_player)
             self.env = fresh
             return load_tables(fresh, self.settings.app_tables, CACHE_DIR, fetch_missing=fetch_missing)
 
         def done(result: Any, error: Exception | None) -> None:
             if error:
-                messagebox.showerror(APP_NAME, str(error), parent=self.root)
+                messagebox.showerror(APP_NAME, str(error), parent=self.wizard or self.root)
                 self.status_var.set("難易度表の読込に失敗")
+                if on_loaded:
+                    on_loaded(False)
                 return
             if self.dynamic_selector is not None and self.dynamic_selector.running:
                 self.stop_dynamic_selector()
@@ -3788,6 +4347,8 @@ class MainApp:
             loaded = sum(1 for t in self.tables if not t.error)
             self.status_var.set(f"難易度表 {loaded}/{len(self.tables)}件を読込")
             self.append_log(f"難易度表読込: 成功 {loaded} / 全体 {len(self.tables)}")
+            if on_loaded:
+                on_loaded(True)
 
         self.run_worker(task, done)
 
@@ -4367,7 +4928,7 @@ class MainApp:
             return build_simple_runtime_settings(self.settings, self.tables)
         return self.settings
 
-    def ensure_ready(self, use_simple: bool | None = None) -> AppSettings:
+    def ensure_ready(self, use_simple: bool | None = None, *, hide_existing: bool = False) -> AppSettings:
         self.save_settings_now()
         if not self.env:
             raise ToolError("beatoraja環境が未読込です")
@@ -4382,6 +4943,9 @@ class MainApp:
         if not self.tables:
             raise ToolError("難易度表が未読込です")
         runtime = self.runtime_settings(use_simple)
+        if hide_existing:
+            for entry in existing_user_default_folders(runtime, self.env.root):
+                entry.visible = False
         validate_combination_graph(runtime.table_combinations)
         visible_combinations = [combo for combo in runtime.table_combinations if combo.visible]
         if not visible_combinations and not runtime.instant_density_table_enabled:
@@ -4585,6 +5149,7 @@ class MainApp:
         use_simple: bool | None = None,
         *,
         automatic: bool = False,
+        on_finished=None,
     ) -> None:
         if self.analysis_running:
             if not automatic:
@@ -4679,6 +5244,9 @@ class MainApp:
                     )
 
             pending_count = self.update_pending_analysis_status()
+            if on_finished:
+                on_finished(result, error)
+                return
             if self.pending_apply_after_analysis:
                 if pending_count > 0:
                     self.status_var.set("DBへ追記後にカスタムフォルダーへ自動反映します")
@@ -5015,7 +5583,7 @@ class MainApp:
             self.quick_panel.commit_all()
             if self.mode == "detailed":
                 self.settings.main_geometry = self.root.geometry()
-            else:
+            elif self.root.state() == "normal":
                 self.settings.simple_geometry = self.root.geometry()
             self.settings.quick_geometry = self.quick_panel.geometry()
             if self.maker_diagnostic is not None:

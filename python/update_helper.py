@@ -59,6 +59,8 @@ def apply_update(root: Path, zip_path: Path) -> None:
 
         root_files = (
             "start_oraja_constellator.bat",
+            "start_server_only.bat",
+            "start_oraja_constellator.vbs",
             "README.txt",
         )
         for name in root_files:
@@ -112,7 +114,7 @@ def apply_update(root: Path, zip_path: Path) -> None:
 def restart_tool(root: Path) -> None:
     bat = root / "start_oraja_constellator.bat"
     if os.name == "nt" and bat.is_file():
-        subprocess.Popen(["cmd.exe", "/c", "start", "", str(bat)], cwd=root)
+        subprocess.Popen(["wscript.exe", str(root / "python" / "start_gui.vbs")], cwd=root)
 
 
 def main() -> int:

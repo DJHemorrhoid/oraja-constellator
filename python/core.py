@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "2.0.44"
+APP_VERSION = "2.0.60"
 
 
 # songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
@@ -125,6 +125,7 @@ from attr_core import (  # noqa: E402  譜面属性解析 v0.9.5
     set_attr_override,
 )
 from attribute_rule_pack import get_active_rule_pack_info
+from practice_isolation import REASONS as ISOLATION_REASON_LABELS, isolation_reasons
 
 MANAGED_ROOT_NAME = "[BMS Filter] 選曲支援"
 # 過去版がdefault.jsonへ生成したルート名。表示状態管理へ誤って取り込まれた
@@ -191,7 +192,7 @@ RANK_VALUES = {
 
 DENSITY_RANK_VALUES = ["下位10%", "下位25%", "中央50%", "上位25%", "上位10%"]
 RHYTHM_VALUES = ["16分系", "12分系"]
-ANALYSIS_VERSION = 7  # 階段率・複合属性マスクを含む解析スキーマ
+ANALYSIS_VERSION = 11
 
 FIELD_DEFS: dict[str, dict[str, Any]] = {
     "played": {
@@ -592,6 +593,16 @@ def merge_initial_filter_presets(existing: list[Preset]) -> tuple[list[Preset], 
 
 FILTER_PACK_FORMAT = "bms-filter-pack-v2"
 FILTER_PACK_ID_PREFIX = "pack:"
+
+# Keep the standard preset IDs so existing ON/OFF settings and generated
+# folder identities survive an upgrade (including old installed filter packs).
+PRACTICE_BUCKETS = {
+    "pack:official-standard:attr-16th": 1,
+    "pack:official-standard:attr-arm": 2,
+    "pack:official-standard:attr-finger": 3,
+    "pack:official-standard:attr-delay": 4,
+    "pack:official-standard:attr-undecided": 0,
+}
 PACK_EDITABLE_TYPES = {"int", "float"}
 
 
@@ -645,7 +656,7 @@ def _filter_pack_preset(pack_id: str, raw: dict[str, Any], source: Path) -> Pres
         raise ToolError(f"{source.name}: {local_id} に条件がありません")
     return Preset(
         preset_id=preset_id,
-        name=name,
+        name="隔離枠" if PRACTICE_BUCKETS.get(preset_id) == 0 else name,
         visible=bool(raw.get("default_enabled", raw.get("visible", True))),
         join=join,
         conditions=conditions,
@@ -853,9 +864,17 @@ class DefaultFolderProfile:
 
 @dataclass
 class AppSettings:
+    setup_state: str = "new"
+    setup_checked_version: str = ""
+    isolation_details: bool = False
     version: int = SETTINGS_VERSION
     rian_root: str = ""
-    player_name: str = "player1"
+    # Empty until a real profile is resolved from beatoraja's configuration.
+    # `player1` is common in some environments, but is not a safe universal default.
+    player_name: str = ""
+    player_name_explicit: bool = False
+    # User overrides are separate from the downloaded classification definition.
+    classification_boundaries: dict[str, float] = dc_field(default_factory=dict)
     base_table_ids: list[str] = dc_field(default_factory=list)  # v0.6以前の移行用
     cross_table_ids: list[str] = dc_field(default_factory=list)  # v0.6以前の移行用
     table_combinations: list[TableCombination] = dc_field(default_factory=list)
@@ -1037,8 +1056,17 @@ class AppSettings:
 
         return cls(
             version=SETTINGS_VERSION,
+            classification_boundaries=dict(data.get("classification_boundaries") or {}),
             rian_root=str(data.get("rian_root", "") or ""),
-            player_name=str(data.get("player_name", "player1") or "player1"),
+            player_name=str(data.get("player_name", "") or ""),
+            # Older releases always stored player1 even before the user chose a
+            # profile. Preserve other stored names as likely explicit choices,
+            # while allowing the legacy placeholder to be re-detected.
+            player_name_explicit=bool(data.get(
+                "player_name_explicit",
+                bool(str(data.get("player_name", "") or "").strip()
+                     and str(data.get("player_name", "") or "").strip() != "player1"),
+            )),
             base_table_ids=list(data.get("base_table_ids", [])),
             cross_table_ids=list(data.get("cross_table_ids", [])),
             table_combinations=combinations,
@@ -1075,6 +1103,9 @@ class AppSettings:
             simple_preset_enabled=simple_preset_enabled,
             main_geometry=data.get("main_geometry", "1120x760"),
             simple_geometry=simple_geometry,
+            setup_state=str(data.get("setup_state") or "new"),
+            setup_checked_version=str(data.get("setup_checked_version") or ""),
+            isolation_details=bool(data.get("isolation_details", bool(data.get("version")))),
             quick_geometry=quick_geometry,
             maker_diagnostic_geometry=data.get("maker_diagnostic_geometry", "410x360"),
             update_check_on_startup=bool(data.get("update_check_on_startup", True)),
@@ -1216,6 +1247,44 @@ def initialize_simple_filter_set_selection(settings: AppSettings) -> bool:
         )
         changed = True
     return changed
+
+
+def saved_setup_tables(settings: AppSettings) -> list[str]:
+    """Keep explicit empty selections distinct from pre-simple-mode settings."""
+    if settings.simple_table_selection_initialized or settings.simple_selected_table_ids:
+        return list(settings.simple_selected_table_ids)
+    if not settings.table_combinations:
+        return list(settings.base_table_ids)
+    selected = []
+    for combo in settings.table_combinations:
+        if combo.visible and combo.method == "plain":
+            for ref in combination_input_refs(combo):
+                kind, value = split_source_ref(ref)
+                if kind == "table" and value:
+                    selected.append(value)
+    return list(dict.fromkeys(selected))
+
+
+def has_active_filter(settings: AppSettings) -> bool:
+    selected = set(settings.simple_selected_filter_sets)
+    return any(simple_filter_set_name(p) in selected
+               and settings.simple_preset_enabled.get(p.preset_id, p.visible)
+               for p in settings.presets)
+
+
+def apply_first_run_defaults(settings: AppSettings) -> None:
+    full_sets = {"平均密度", "プレイ状況", "クリア状況", "スコア状況"}
+    known = simple_filter_sets(settings.presets)
+    settings.simple_known_filter_sets = list(known)
+    settings.simple_selected_filter_sets = [name for name in known if name in full_sets or name == "譜面傾向"]
+    settings.simple_filter_set_selection_initialized = True
+    settings.simple_table_selection_initialized = True
+    settings.isolation_details = False
+    for preset in settings.presets:
+        enabled = preset.preset_id in PRACTICE_BUCKETS or simple_filter_set_name(preset) in full_sets
+        preset.visible = enabled
+        settings.simple_preset_enabled[preset.preset_id] = enabled
+    settings.setup_state = "pending"
 
 
 def initialize_simple_selection(settings: AppSettings, tables: Iterable[TableInfo]) -> bool:
@@ -1601,6 +1670,78 @@ def clean_generated_folder_catalog(settings: AppSettings, root: Path) -> int:
     return removed
 
 
+def folder_catalog_path(default_json: Path) -> Path:
+    return default_json.parent.parent / "oraja-constellator" / "folder_catalog.json"
+
+
+def save_folder_catalog(settings: AppSettings, default_json: Path) -> None:
+    entries = existing_user_default_folders(settings, default_json.parent.parent)
+    path = folder_catalog_path(default_json)
+    if entries or path.exists():
+        record = {"version": 1, "legacy_recovery_done": True, "folders": [asdict(entry) for entry in entries]}
+        if not path.exists() or safe_load_json(path, None) != record:
+            atomic_write_json(path, record)
+
+
+def load_folder_catalog(settings: AppSettings, default_json: Path) -> None:
+    """Load the installation-independent catalog whenever an environment opens."""
+    path = folder_catalog_path(default_json)
+    profile = get_default_folder_profile(settings, default_json.parent.parent)
+    recover = True
+    if path.exists():
+        record = safe_load_json(path, None)
+        if not isinstance(record, dict) or record.get("version") != 1 or not isinstance(record.get("folders"), list):
+            raise ToolError(f"フォルダー保存データの形式が不正です: {path}")
+        folders = []
+        for item in record["folders"]:
+            if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
+                raise ToolError(f"フォルダー定義を読み込めません: {path}")
+            folders.append(DefaultFolderEntry(**item))
+        recover = not record.get("legacy_recovery_done")
+        # An older app may have saved hidden entries only in settings.
+        known = {entry.entry_id for entry in folders}
+        for entry in profile.default_folders:
+            if entry.visible or entry.entry_id in known or _is_tool_managed_root_payload(entry.data):
+                continue
+            if not any(other.data == entry.data for other in folders):
+                folders.append(entry)
+                known.add(entry.entry_id)
+        profile.default_folders = folders
+
+    if default_json.exists() and not isinstance(safe_load_json(default_json, None), list):
+        raise ToolError(f"default.jsonの形式が不正です: {default_json}")
+    sync_default_folder_catalog(settings, default_json)
+    if recover:
+        # Restore only missing roots, never publish an old snapshot wholesale.
+        snapshots = list(default_json.parent.glob(default_json.name + ".visibility_*"))
+        snapshots.extend(default_json.parent.glob(default_json.name + ".bmscf_*"))
+        for snapshot in sorted(snapshots, key=lambda p: p.name.split("_", 1)[-1], reverse=True):
+            data = safe_load_json(snapshot, [])
+            if not isinstance(data, list):
+                continue
+            unmatched = list(profile.default_folders)
+            missing = []
+            # Match exact definitions first, even when several roots share a name.
+            for index, payload in enumerate(data):
+                if not isinstance(payload, dict) or _is_tool_managed_root_payload(payload):
+                    continue
+                match = next((entry for entry in unmatched if entry.data == payload), None)
+                if match:
+                    unmatched.remove(match)
+                else:
+                    missing.append((index, payload))
+            for index, payload in missing:
+                name = str(payload.get("name") or "").strip()
+                match = next((entry for entry in unmatched
+                              if str(entry.data.get("name") or "").strip() == name), None)
+                if match:
+                    unmatched.remove(match)
+                else:
+                    profile.default_folders.append(DefaultFolderEntry(
+                        name=_entry_name(payload, index), data=payload, visible=False))
+    save_folder_catalog(settings, default_json)
+
+
 def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) -> int:
     """default.jsonのBMSCF管理外ルートを設定へ取り込み、非表示項目も元の順序で保持する。"""
     if not default_json_path.exists():
@@ -1626,7 +1767,7 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
     by_key: dict[tuple[str, str], list[DefaultFolderEntry]] = {}
     for entry in catalog:
         by_key.setdefault(match_key(entry.data), []).append(entry)
-    used_count: dict[tuple[str, str], int] = {}
+    matched: set[str] = set()
     imported = 0
     for index, payload in enumerate(data):
         if not isinstance(payload, dict):
@@ -1634,12 +1775,11 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
         if _is_tool_managed_root_payload(payload):
             continue
         key = match_key(payload)
-        ordinal = used_count.get(key, 0)
-        used_count[key] = ordinal + 1
-        candidates = by_key.get(key, [])
+        candidates = [e for e in by_key.get(key, []) if e.entry_id not in matched]
+        candidates.sort(key=lambda e: (e.data != payload, not e.visible))
         name = _entry_name(payload, index)
-        if ordinal < len(candidates):
-            entry = candidates[ordinal]
+        if candidates:
+            entry = candidates[0]
             entry.name = name
             entry.data = dict(payload)
         else:
@@ -1647,6 +1787,7 @@ def sync_default_folder_catalog(settings: AppSettings, default_json_path: Path) 
             catalog.append(entry)
             by_key.setdefault(key, []).append(entry)
             imported += 1
+        matched.add(entry.entry_id)
     if profile:
         profile.default_folders = catalog
     else:
@@ -1707,6 +1848,7 @@ def apply_default_folder_visibility(
         if entry.visible and not _is_tool_managed_root_payload(entry.data)
     ]
     backup = backup_file(default_json_path, "visibility") if default_json_path.exists() else None
+    save_folder_catalog(settings, default_json_path)
     atomic_write_json(default_json_path, visible_existing + opaque_roots + managed_roots)
     return backup
 
@@ -1798,23 +1940,16 @@ def write_default_json_layout(
     # Classify ownership *before* registering the new names. Historical generated
     # names alone are intentionally not enough to claim ownership: a third-party
     # folder may legitimately reuse one of those names later.
-    user_roots_now = [
-        item for item in current_payload
-        if isinstance(item, dict) and not _is_tool_managed_root_payload(item)
-    ]
-    user_names_now = {str(item.get("name") or "") for item in user_roots_now}
-    collisions = sorted({name for name in new_names if name and name in user_names_now})
-    if collisions:
-        raise ToolError(
-            "既存default.json項目とフォルダ名が重複しています: " + ", ".join(collisions)
-        )
-
     # Synchronize all currently visible user roots before rebuilding. Generated
     # roots are excluded by ownership detection and therefore never enter the UI
     # visibility catalog.
     sync_default_folder_catalog(settings, default_json_path)
     environment_root = default_json_path.parent.parent
     _remove_managed_entries_from_catalog(settings, environment_root)
+    visible_names = {entry.name for entry in existing_user_default_folders(settings, environment_root) if entry.visible}
+    collisions = sorted(visible_names.intersection(new_names))
+    if collisions:
+        raise ToolError("既存default.json項目とフォルダ名が重複しています: " + ", ".join(collisions))
 
     # Record generated names for diagnostics/migration only. Ownership of variable
     # standing roots is still determined by the private SQL marker on the payload.
@@ -1848,6 +1983,7 @@ def write_default_json_layout(
         emitted.add(name)
         unique_generated.append(dict(root))
 
+    save_folder_catalog(settings, default_json_path)
     atomic_write_json(default_json_path, visible_existing + opaque_existing + unique_generated)
     return backup
 
@@ -2397,10 +2533,10 @@ def list_player_names(root: Path) -> list[str]:
         if legacy.exists():
             config = legacy
         else:
-            return ["player1"]
+            return []
     data = safe_load_json(config, {})
     if not isinstance(data, dict):
-        return ["player1"]
+        return []
     player_dir = resolve_path(root, data.get("playerpath"), "player")
     names: list[str] = []
     try:
@@ -2410,11 +2546,45 @@ def list_player_names(root: Path) -> list[str]:
         )
     except OSError:
         names = []
-    configured = str(data.get("playername") or "player1").strip() or "player1"
-    result = [configured] + [name for name in names if name != configured]
-    if "player1" not in result:
-        result.append("player1")
-    return list(dict.fromkeys(result))
+    configured = str(data.get("playername") or "").strip()
+    if configured and configured in names:
+        return [configured] + [name for name in names if name != configured]
+    return names
+
+
+def recommended_player_name(root: Path, preferred: str | None = None) -> str:
+    """Resolve a real player profile without assuming a fixed directory name.
+
+    A previously selected profile wins while it still exists. Otherwise use
+    beatoraja's configured player, or the only profile directory. Multiple
+    unconfigured profiles are intentionally left unresolved so the GUI can ask
+    the user which score database should be used.
+    """
+    root = root.expanduser().resolve()
+    config = root / "config_sys.json"
+    if not config.exists():
+        legacy = root / "config.json"
+        if legacy.exists():
+            config = legacy
+        else:
+            return ""
+    data = safe_load_json(config, {})
+    if not isinstance(data, dict):
+        return ""
+    player_dir = resolve_path(root, data.get("playerpath"), "player")
+    try:
+        names = [item.name for item in player_dir.iterdir() if item.is_dir()]
+    except OSError:
+        names = []
+    preferred_name = str(preferred or "").strip()
+    if preferred_name in names:
+        return preferred_name
+    configured = str(data.get("playername") or "").strip()
+    if configured in names:
+        return configured
+    if len(names) == 1:
+        return names[0]
+    return ""
 
 
 def detect_environment(root: Path, player_name_override: str | None = None) -> EnvironmentPaths:
@@ -2432,9 +2602,20 @@ def detect_environment(root: Path, player_name_override: str | None = None) -> E
     song_db = resolve_path(root, config_data.get("songpath"), "songdata.db")
     table_dir = resolve_path(root, config_data.get("tablepath"), "table")
     player_dir = resolve_path(root, config_data.get("playerpath"), "player")
-    player_name = str(player_name_override or config_data.get("playername") or "player1").strip() or "player1"
-    # Honour the selected player exactly. Falling back to player1 here would mix
-    # another player's score/BP/history into the generated folders.
+    player_name = recommended_player_name(root, player_name_override)
+    if not player_name:
+        available = list_player_names(root)
+        if available:
+            raise ToolError(
+                "プレイヤーを自動判定できません。"
+                "「解析・管理」のプレイヤー欄から使用するプレイヤーを選択してください。"
+            )
+        raise ToolError(
+            f"プレイヤーフォルダーが見つかりません: {player_dir}\n"
+            "beatorajaを一度起動してプレイヤーを作成してから、環境を読み込み直してください。"
+        )
+    # Honour the resolved player exactly. Falling back to a fixed profile name
+    # would mix another player's score/BP/history into the generated folders.
     selected_player_dir = player_dir / player_name
     score_candidate = selected_player_dir / "score.db"
     score_db = score_candidate if score_candidate.exists() else None
@@ -4849,6 +5030,10 @@ def evaluate_preset(
     density_groups: set[str] | None = None,
     now: int | None = None,
 ) -> bool:
+    bucket = PRACTICE_BUCKETS.get(preset.preset_id)
+    if bucket is not None:
+        reasons = isolation_reasons(analysis)
+        return bool(reasons) if bucket == 0 else not reasons and (analysis or {}).get("attr") == bucket
     enabled = [c for c in preset.conditions if c.enabled]
     if not enabled:
         return True
@@ -5542,6 +5727,14 @@ def condition_predicate_sql(condition: Condition, base_view_id: str) -> str:
 
 
 def preset_sql(preset: Preset | None, base_view_id: str) -> str:
+    bucket = PRACTICE_BUCKETS.get(preset.preset_id) if preset is not None else None
+    if bucket is not None:
+        clean = ("SELECT 1 FROM bmscf_chart_analysis AS a "
+                 "WHERE a.sha256 = lower(song.sha256) AND a.isolation_reasons = 0 "
+                 "AND COALESCE(a.error,'') = ''")
+        if bucket == 0:
+            return f"NOT EXISTS ({clean} AND a.attr IN (1,2,3,4))"
+        return f"EXISTS ({clean} AND a.attr = {bucket})"
     if preset is None or not preset.conditions:
         return "1"
     enabled_exprs = [
@@ -5649,6 +5842,7 @@ def build_folder_tree(
     random_course_filter_name: str = "{filter} RANDOM {count}",
     analyses: dict[str, dict[str, Any]] | None = None,
     attr_folder_enabled: bool = False,
+    isolation_details: bool = True,
 ) -> list[dict[str, Any]]:
     """掛け合わせ済み難易度表をdefault.json直下へ置く。root_nameは旧API互換。
 
@@ -5677,6 +5871,20 @@ def build_folder_tree(
         if view.preset_id == "__all__":
             lnode["all_view"] = view
         leaf = {"name": view.preset_name, "sql": leaf_sql(view)}
+        if isolation_details and PRACTICE_BUCKETS.get(view.preset_id) == 0:
+            lookup = "SELECT 1 FROM bmscf_chart_analysis AS a WHERE a.sha256 = lower(song.sha256)"
+            reasons = []
+            for bit, label in ISOLATION_REASON_LABELS.items():
+                predicate = f"EXISTS ({lookup} AND (COALESCE(a.isolation_reasons,0) & {bit}) != 0)"
+                reasons.append({"name": label, "sql": f"({leaf['sql']}) AND ({predicate})"})
+            quarantine = {"name": "隔離枠", "folder": [{"name": "すべて", "sql": leaf["sql"]}, *reasons]}
+            if random_course_filter_enabled:
+                course = _build_random_course(view, random_course_stages, random_course_distinct,
+                                              random_course_filter_name, view.level_name, "隔離枠")
+                if course is not None:
+                    quarantine["folder"].append({"name": random_course_folder_name, "rcourse": [course]})
+            lnode["items"].append(quarantine)
+            continue
         group_name = (view.preset_group_name or "").strip()
         if not group_name:
             lnode["items"].append(leaf)
@@ -5836,7 +6044,8 @@ def analysis_publish_rows(analyses: dict[str, dict[str, Any]]) -> list[tuple[Any
             row.get("effective_bpm"),
             int(row.get("analysis_version") or 0),
             str(row.get("error") or ""),
-        ) + tuple(row.get(name) for name in _PUBLISHED_ANALYSIS_COLUMNS[6:]))
+        ) + tuple(row.get(name) for name in _PUBLISHED_ANALYSIS_COLUMNS[6:-1])
+          + (isolation_reasons(row),))
     return rows
 
 
@@ -5850,6 +6059,7 @@ _PUBLISHED_ANALYSIS_COLUMNS: tuple[str, ...] = (
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
     "tail_grid_bpm", "tail_chord", "tail_sub",
     "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate", "practice_low",
+    "isolation_reasons",
 )
 
 
@@ -5862,6 +6072,9 @@ def _migrate_published_analysis(con: sqlite3.Connection) -> None:
     rows = con.execute("PRAGMA table_info(bmscf_chart_analysis)").fetchall()
     if rows:
         existing = {row[1] for row in rows}
+        if "isolation_reasons" not in existing:
+            con.execute("ALTER TABLE bmscf_chart_analysis ADD COLUMN isolation_reasons INTEGER")
+            existing.add("isolation_reasons")
         if not set(_PUBLISHED_ANALYSIS_COLUMNS).issubset(existing):
             con.execute("DROP TABLE bmscf_chart_analysis")
 
@@ -5932,7 +6145,8 @@ def _create_support_tables(con: sqlite3.Connection) -> None:
             randa_42_rate REAL,
             randa_51_rate REAL,
             stair_rate REAL,
-            practice_low INTEGER
+            practice_low INTEGER,
+            isolation_reasons INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS bmscf_maker_metric (
@@ -6360,6 +6574,7 @@ def generate_all(
         reporter.start("json", "default.json用の階層を構築中")
         roots = build_folder_tree(
             views, settings.root_folder_name,
+            isolation_details=settings.isolation_details,
             progress=lambda c, t, m: reporter.update("json", c, max(t * 2, 1), m),
             # レベル全体のコースは作らず、フィルター結果コースだけ設定に従う。
             random_course_enabled=False,

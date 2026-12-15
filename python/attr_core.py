@@ -17,10 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from attribute_rule_pack import (
+    evaluate_rule_program,
     get_active_rule_pack,
     get_active_rule_pack_info,
     reload_active_rule_pack,
 )
+from practice_isolation import FEATURES as ISOLATION_FEATURES, hold_interference, measure_slow_sections
 
 
 def _connect_private_db(path: Path) -> sqlite3.Connection:
@@ -35,7 +37,7 @@ def _connect_private_db(path: Path) -> sqlite3.Connection:
     return con
 
 
-ATTR_ANALYSIS_VERSION = 7  # 階段率・複合属性マスクを含む特徴量スキーマ
+ATTR_ANALYSIS_VERSION = 11
 
 # 属性コード: bmscf_chart_analysis.attr / attr2 に格納する整数値。
 # 0 は「判定保留」(どの属性にも十分該当しない)を表す。
@@ -103,6 +105,8 @@ ATTR_NUMERIC_COLUMNS: tuple[str, ...] = (
     "full_rate", "full_alt_rate", "micro_thin", "micro_chord", "micro_full",
     "tail_grid_bpm", "tail_chord", "tail_sub",
     "randa_33_rate", "randa_42_rate", "randa_51_rate", "stair_rate",
+    "key_repeat_share", "key_repeat_periods",
+    *ISOLATION_FEATURES,
 )
 ATTR_INT_COLUMNS: tuple[str, ...] = ("attr", "attr2", "attr_sub", "composite_mask", "practice_low", "total_notes", "is_dp")
 ATTR_REAL_EXTRA: tuple[str, ...] = ("attr_conf",)
@@ -140,7 +144,7 @@ def _read_text(path: Path) -> str:
     return raw.decode("shift_jis", errors="replace")
 
 
-def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
+def parse_note_times(path: Path, *, isolation: dict[str, float] | None = None) -> tuple[list[tuple[float, int]], bool]:
     """全可視ノーツの (実時間秒, レーン) を返す。BPM変化・STOP・小節長対応。
 
     LNは始点のみ1ノーツとして数える。#RANDOM は第1分岐のみ採用。
@@ -247,7 +251,7 @@ def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
 
     events: list[tuple[int, float, int, float]] = []  # (measure, pos, kind, value)
     KIND_BPM, KIND_STOP, KIND_NOTE = 0, 1, 2
-    ln_seen: dict[int, int] = defaultdict(int)
+    KIND_LN, KIND_LNOBJ = 3, 4
     for measure in sorted(measures):
         row_events: list[tuple[float, int, float]] = []
         for channel, value in measures[measure]:
@@ -274,13 +278,11 @@ def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
                         row_events.append((pos, KIND_STOP, stop))
                 elif channel in _KEY_CH:
                     if lnobj and token == lnobj:
+                        row_events.append((pos, KIND_LNOBJ, float(_KEY_CH[channel])))
                         continue
                     row_events.append((pos, KIND_NOTE, float(_KEY_CH[channel])))
                 elif channel in _LN_CH:
-                    lane = _LN_CH[channel]
-                    ln_seen[lane] += 1
-                    if ln_seen[lane] % 2 == 1:
-                        row_events.append((pos, KIND_NOTE, float(lane)))
+                    row_events.append((pos, KIND_LN, float(_LN_CH[channel])))
         # 同一位置ではBPM変化→STOP→ノーツの順に適用する
         row_events.sort(key=lambda item: (item[0], item[1]))
         for pos, kind, value in row_events:
@@ -289,7 +291,12 @@ def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
     max_measure = max(measures)
     notes: list[tuple[float, int]] = []
     now = 0.0
-    bpm = base_bpm
+    bpm = base_bpm if base_bpm > 0 else 130.0
+    tempos = [(0.0, bpm)]
+    presses: list[float] = []
+    holds: list[tuple[float, float, int]] = []
+    open_ln: dict[int, float] = {}
+    previous_tap: dict[int, float] = {}
     index = 0
     total_events = len(events)
     for measure in range(max_measure + 1):
@@ -300,16 +307,37 @@ def parse_note_times(path: Path) -> tuple[list[tuple[float, int]], bool]:
             index += 1
             now += (pos - prev_pos) * beats * 60.0 / bpm
             prev_pos = pos
+            position = measure + pos
             if kind == 0:
-                if value > 0:
+                if value > 0 and value != bpm:
                     bpm = value
+                    tempos.append((position, bpm))
             elif kind == 1:
                 now += value / 192.0 * 4.0 * 60.0 / bpm
             else:
-                notes.append((now, int(value)))
+                lane = int(value)
+                if kind == KIND_LNOBJ:
+                    start = previous_tap.pop(lane, None)
+                    if start is not None and position > start:
+                        holds.append((start, position, lane))
+                    continue
+                if kind == KIND_LN:
+                    start = open_ln.pop(lane, None)
+                    if start is not None:
+                        if position > start:
+                            holds.append((start, position, lane))
+                        continue
+                    open_ln[lane] = position
+                else:
+                    previous_tap[lane] = position
+                notes.append((now, lane))
+                presses.append(position)
         now += (1.0 - prev_pos) * beats * 60.0 / bpm
     notes.sort(key=lambda item: item[0])
     is_dp = any(lane >= 8 for _t, lane in notes)
+    if isolation is not None:
+        isolation["hold_interference"] = hold_interference(presses, holds)
+        isolation["slow_simple_bars"], isolation["slow_busy_bars"] = measure_slow_sections(presses, tempos)
     return notes, is_dp
 
 
@@ -444,7 +472,8 @@ def _staircase_rate(
 
 def extract_attr_features(path: Path) -> dict[str, Any]:
     """譜面から属性判定用の特徴量を抽出する。ノーツ不足時は ValueError。"""
-    notes, is_dp = parse_note_times(path)
+    isolation: dict[str, float] = {}
+    notes, is_dp = parse_note_times(path, isolation=isolation)
     total = len(notes)
     if total < 50:
         raise ValueError(f"ノーツ数が不足しています ({total})")
@@ -570,9 +599,15 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         bin_counts[int((note_time - origin) / 2.0)] += 1
     last_bin = int(duration / 2.0)
     recovery_sec = 0.0
+    recovery_run = longest_recovery = 0.0
     for bin_index in range(1, last_bin):
         if bin_counts.get(bin_index, 0) / 2.0 < avg_density * 0.4:
             recovery_sec += 2.0
+        if bin_counts.get(bin_index, 0) / 2.0 < avg_density * 0.25:
+            recovery_run += 2.0
+            longest_recovery = max(longest_recovery, recovery_run)
+        else:
+            recovery_run = 0.0
 
     # --- v0.9.5 追加特徴量 ---
     # 鍵盤(1P/2P鍵盤レーン)のみの行サイズ。全押し検出は皿を含めない。
@@ -668,6 +703,23 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         tail_chord = avg_chord
         tail_sub = subgrid_rate
 
+    # Compare successive keyboard onsets at the estimated sixteenth interval.
+    # Scratch-only rows do not interrupt the keyboard sequence.
+    transitions = repeats = 0
+    periods = set()
+    previous_time = None
+    previous_keys = set()
+    for time, lanes in rows:
+        keys = {lane for lane in lanes if lane % 8 != 0}
+        if not keys:
+            continue
+        if previous_time is not None and 0.9 * grid <= time - previous_time <= 1.1 * grid:
+            transitions += 1
+            if keys & previous_keys:
+                repeats += 1
+                periods.add(int((time - origin) / 4))
+        previous_time, previous_keys = time, keys
+
     randa_shapes = _randa_shape_rates(rows, grid, is_dp=is_dp)
     stair_rate = _staircase_rate(rows, grid, is_dp=is_dp)
 
@@ -686,6 +738,8 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         "avg_density": round(avg_density, 2),
         "last_kill": round(last_kill, 3),
         "recovery_sec": round(recovery_sec, 1),
+        "sparse_run_sec": longest_recovery,
+        **isolation,
         "total_notes": total,
         "chart_seconds": round(duration, 1),
         "is_dp": 1 if is_dp else 0,
@@ -698,6 +752,8 @@ def extract_attr_features(path: Path) -> dict[str, Any]:
         "tail_chord": round(tail_chord, 3),
         "tail_sub": round(tail_sub, 4),
         "stair_rate": round(stair_rate, 4),
+        "key_repeat_share": repeats / transitions if transitions else 0.0,
+        "key_repeat_periods": len(periods),
         **randa_shapes,
     }
 
@@ -707,349 +763,29 @@ def _rule_section(name: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _attr_scores(f: dict[str, Any]) -> dict[int, float]:
-    """各属性の該当度スコア(0〜1)。係数は解析ルールパックから取得する。"""
-    cfg = _rule_section("scores")
-    grid = float(f["grid_bpm"])
-    chord = float(f["avg_chord"])
-    ge3 = float(f["chord_ge3"])
-    micro = float(f["micro_rate"])
-    sub = float(f["subgrid_rate"])
-    micro_valid = micro if grid >= float(cfg.get("micro_valid_grid_min", 140.0)) else 0.0
-
-    yubi = cfg.get("yubi") or {}
-    delay = cfg.get("delay") or {}
-    ude = cfg.get("ude") or {}
-    randa = cfg.get("randa") or {}
-    scores: dict[int, float] = {}
-    scores[ATTR_CODES["指ガチ微縦連"]] = (
-        _clip((micro_valid - float(yubi.get("micro_base", 0.035))) / float(yubi.get("micro_width", 0.06)))
-        * _clip((float(yubi.get("grid_ceiling", 215.0)) - grid) / float(yubi.get("grid_width", 15.0)))
-    )
-    scores[ATTR_CODES["ディレイ"]] = max(
-        _clip((grid - float(delay.get("grid_base", 210.0))) / float(delay.get("grid_width", 22.0)))
-        * _clip((float(delay.get("chord_ceiling_fast", 2.7)) - chord) / float(delay.get("chord_width_fast", 0.5))),
-        _clip((sub - float(delay.get("subgrid_base", 0.10))) / float(delay.get("subgrid_width", 0.13)))
-        * _clip((float(delay.get("chord_ceiling_mixed", 2.5)) - chord) / float(delay.get("chord_width_mixed", 0.6))),
-    )
-    scores[ATTR_CODES["腕ガチ"]] = (
-        _clip((float(ude.get("grid_ceiling", 162.0)) - grid) / float(ude.get("grid_width", 17.0)))
-        * max(
-            _clip((chord - float(ude.get("chord_base", 2.0))) / float(ude.get("chord_width", 0.6))),
-            _clip((ge3 - float(ude.get("chord_ge3_base", 0.25))) / float(ude.get("chord_ge3_width", 0.25))),
-        )
-    )
-    scores[ATTR_CODES["16分乱打"]] = (
-        _clip((grid - float(randa.get("grid_floor", 143.0))) / float(randa.get("grid_floor_width", 8.0)))
-        * _clip((float(randa.get("grid_ceiling", 235.0)) - grid) / float(randa.get("grid_ceiling_width", 10.0)))
-        * (1.0 - _clip((micro_valid - float(randa.get("micro_base", 0.04))) / float(randa.get("micro_width", 0.07))))
-        * (1.0 - _clip((sub - float(randa.get("subgrid_base", 0.18))) / float(randa.get("subgrid_width", 0.10))))
-    )
-    return scores
+def _attr_scores(f):
+    return evaluate_rule_program("_attr_scores", f)
 
 
-def _matches_primary_rule(rule_id: str, f: dict[str, Any]) -> int:
-    rules = _rule_section("rules")
-    c = rules.get(rule_id) or {}
-    grid = float(f["grid_bpm"])
-    chord = float(f["avg_chord"])
-    ge3 = float(f["chord_ge3"])
-    micro = float(f["micro_rate"])
-    sub = float(f["subgrid_rate"])
-    m_chord = float(f.get("micro_chord") or 0.0)
-    m_full = float(f.get("micro_full") or 0.0)
-    full_alt = float(f.get("full_alt_rate") or 0.0)
-    full_rate = float(f.get("full_rate") or 0.0)
-    tail_grid = float(f.get("tail_grid_bpm") or grid)
-    tail_chord = float(f.get("tail_chord") or chord)
-    tail_sub = float(f.get("tail_sub") or sub)
-
-    if rule_id == "ude_thick_repeat":
-        ok = grid <= float(c["grid_max"]) and chord >= float(c["chord_min"]) and (
-            m_chord >= float(c["micro_chord_min"])
-            or m_full >= float(c["micro_full_min"])
-            or (full_alt >= float(c["full_alt_min"]) and full_rate >= float(c["full_rate_min"]))
-        )
-        return ATTR_CODES["腕ガチ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "yubi_micro":
-        ok = micro >= float(c["micro_min"]) and float(c["grid_min"]) <= grid <= float(c["grid_max"])
-        return ATTR_CODES["指ガチ微縦連"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "yubi_mid_band_ext":
-        repeat_sum = float(f.get("micro_thin") or 0.0) + m_chord + m_full
-        ok = (
-            micro >= float(c["micro_min"])
-            and float(c["grid_min"]) <= grid <= float(c["grid_max"])
-            and sub < float(c["subgrid_max_exclusive"])
-            and repeat_sum >= float(c["repeat_sum_min"])
-        )
-        return ATTR_CODES["指ガチ微縦連"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "yubi_low_speed_micro":
-        ok = (
-            micro >= float(c["micro_min"])
-            and float(c["grid_min"]) <= grid < float(c["grid_max_exclusive"])
-            and m_chord <= float(c["micro_chord_max"])
-        )
-        return ATTR_CODES["指ガチ微縦連"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "yubi_regular_chord":
-        repeat_sum = m_chord + m_full
-        ok = (
-            float(c["grid_min"]) <= grid < float(c["grid_max_exclusive"])
-            and chord >= float(c["chord_min"])
-            and ge3 >= float(c["chord_ge3_min"])
-            and sub < float(c["subgrid_max_exclusive"])
-            and m_chord < float(c["micro_chord_max_exclusive"])
-            and micro >= float(c.get("micro_min", 0.0))
-            and repeat_sum >= float(c.get("repeat_sum_min", 0.0))
-        )
-        return ATTR_CODES["指ガチ微縦連"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "delay_high_speed":
-        ok = grid >= float(c["grid_min"]) and chord <= float(c["chord_max"])
-        return ATTR_CODES["ディレイ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "delay_low_speed_offgrid":
-        ok = sub >= float(c["subgrid_min"]) and chord <= float(c["chord_max"])
-        return ATTR_CODES["ディレイ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "delay_mixed":
-        ok = sub >= float(c["subgrid_min"]) and chord <= float(c["chord_max"]) and grid >= float(c["grid_min"])
-        return ATTR_CODES["ディレイ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "delay_tail":
-        ok = (
-            tail_sub >= float(c["tail_sub_min"])
-            and sub >= float(c["subgrid_min"])
-            and chord <= float(c["chord_max"])
-            and grid >= float(c["grid_min"])
-        )
-        return ATTR_CODES["ディレイ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "delay_thin_high_speed":
-        ok = grid >= float(c["grid_min"]) and chord <= float(c["chord_max"]) and sub >= float(c["subgrid_min"])
-        return ATTR_CODES["ディレイ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id in {"ude_dense_low_speed_tail_randa", "ude_low_intensity_tail_randa"}:
-        if rule_id == "ude_dense_low_speed_tail_randa":
-            ok = grid <= float(c["grid_max"]) and (chord >= float(c["chord_min"]) or ge3 >= float(c["chord_ge3_min"]))
-        else:
-            ok = (
-                grid <= float(c["grid_max"])
-                and chord >= float(c["chord_min"])
-                and ge3 >= float(c["chord_ge3_min"])
-                and sub < float(c["subgrid_max_exclusive"])
-                and micro < float(c["micro_max_exclusive"])
-            )
-        if not ok:
-            return ATTR_CODE_UNDECIDED
-        tail_is_randa = tail_grid >= float(c["tail_grid_min"]) and tail_chord <= float(c["tail_chord_max"])
-        return ATTR_CODES["16分乱打"] if tail_is_randa else ATTR_CODES["腕ガチ"]
-    if rule_id == "randa_high_speed":
-        ok = float(c["grid_min"]) <= grid < float(c["grid_max_exclusive"])
-        return ATTR_CODES["16分乱打"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "randa_middle_speed":
-        ok = (
-            float(c["grid_min"]) <= grid < float(c["grid_max_exclusive"])
-            and sub < float(c["subgrid_max_exclusive"])
-            and micro < float(c["micro_max_exclusive"])
-        )
-        return ATTR_CODES["16分乱打"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "ude_low_speed_extended":
-        ok = (
-            grid < float(c["grid_max_exclusive"])
-            and chord >= float(c["chord_min"])
-            and ge3 >= float(c["chord_ge3_min"])
-            and micro < float(c["micro_max_exclusive"])
-        )
-        return ATTR_CODES["腕ガチ"] if ok else ATTR_CODE_UNDECIDED
-    if rule_id == "randa_thin_low_speed":
-        ok = (
-            float(c["grid_min"]) <= grid < float(c["grid_max_exclusive"])
-            and chord < float(c["chord_max_exclusive"])
-            and sub < float(c["subgrid_max_exclusive"])
-            and micro < float(c["micro_max_exclusive"])
-        )
-        return ATTR_CODES["16分乱打"] if ok else ATTR_CODE_UNDECIDED
-    return ATTR_CODE_UNDECIDED
+def _matches_primary_rule(rule_id, f):
+    return evaluate_rule_program("_matches_primary_rule", rule_id, f)
 
 
-def classify_attr(f: dict[str, Any]) -> tuple[int, int, float]:
-    """(第一属性, 第二属性, 判定信頼度)を解析ルールパックに従って返す。"""
-    pack = get_active_rule_pack()
-    grid = float(f["grid_bpm"])
-    chord = float(f["avg_chord"])
-    ge3 = float(f["chord_ge3"])
-    micro = float(f["micro_rate"])
-    sub = float(f["subgrid_rate"])
-    m_chord = float(f.get("micro_chord") or 0.0)
-    tail_grid = float(f.get("tail_grid_bpm") or grid)
-    tail_chord = float(f.get("tail_chord") or chord)
-
-    primary = ATTR_CODE_UNDECIDED
-    for raw_rule_id in pack.get("primary_rule_order") or []:
-        primary = _matches_primary_rule(str(raw_rule_id), f)
-        if primary != ATTR_CODE_UNDECIDED:
-            break
-
-    scores = _attr_scores(f)
-    fallback = _rule_section("fallback")
-    if primary == ATTR_CODE_UNDECIDED:
-        best_code = max(scores, key=lambda code: scores[code])
-        if scores[best_code] >= float(fallback.get("score_threshold", 0.35)):
-            primary = best_code
-        if (
-            primary == ATTR_CODES["ディレイ"]
-            and grid < float(fallback.get("low_grid_delay_guard_grid_max_exclusive", 145.0))
-            and not (
-                sub >= float(fallback.get("low_grid_delay_guard_subgrid_min", 0.35))
-                and chord <= float(fallback.get("low_grid_delay_guard_chord_max", 2.05))
-            )
-        ):
-            if (
-                chord >= float(fallback.get("low_grid_ude_chord_min", 2.0))
-                and ge3 >= float(fallback.get("low_grid_ude_chord_ge3_min", 0.30))
-                and micro < float(fallback.get("low_grid_ude_micro_max_exclusive", 0.06))
-            ):
-                primary = ATTR_CODES["腕ガチ"]
-            else:
-                primary = ATTR_CODE_UNDECIDED
-    primary_score = scores.get(primary, 0.0) if primary else 0.0
-    if primary and primary_score < float(fallback.get("rule_primary_score_floor", 0.5)):
-        primary_score = float(fallback.get("rule_primary_score_floor", 0.5))
-
-    secondary_cfg = _rule_section("secondary")
-    secondary = ATTR_CODE_UNDECIDED
-    secondary_score = 0.0
-    for code, score in sorted(scores.items(), key=lambda item: -item[1]):
-        if code != primary and score >= float(secondary_cfg.get("score_threshold", 0.35)):
-            secondary = code
-            secondary_score = score
-            break
-    if secondary == ATTR_CODE_UNDECIDED and primary != ATTR_CODE_UNDECIDED:
-        randa = ATTR_CODES["16分乱打"]
-        yubi = ATTR_CODES["指ガチ微縦連"]
-        delay = ATTR_CODES["ディレイ"]
-        ude = ATTR_CODES["腕ガチ"]
-        if (
-            primary == randa
-            and micro >= float(secondary_cfg.get("randa_yubi_micro_min", 0.02))
-            and grid <= float(secondary_cfg.get("randa_yubi_grid_max", 210.0))
-        ):
-            secondary = yubi
-        elif primary == randa and sub >= float(secondary_cfg.get("randa_delay_subgrid_min", 0.12)):
-            secondary = delay
-        elif (
-            primary == delay
-            and float(secondary_cfg.get("delay_randa_grid_min", 175.0)) <= grid
-            < float(secondary_cfg.get("delay_randa_grid_max_exclusive", 228.0))
-            and sub < float(secondary_cfg.get("delay_randa_subgrid_max_exclusive", 0.35))
-        ):
-            secondary = randa
-        elif (
-            primary == ude
-            and grid < float(secondary_cfg.get("ude_yubi_grid_max_exclusive", 146.0))
-            and (
-                micro >= float(secondary_cfg.get("ude_yubi_micro_min", 0.10))
-                or m_chord >= float(secondary_cfg.get("ude_yubi_micro_chord_min", 0.15))
-            )
-        ):
-            secondary = yubi
-        elif (
-            primary == ude
-            and tail_grid >= float(secondary_cfg.get("ude_randa_tail_grid_min", 165.0))
-            and tail_chord <= float(secondary_cfg.get("ude_randa_tail_chord_max", 2.6))
-        ):
-            secondary = randa
-        elif primary == yubi and chord >= float(secondary_cfg.get("yubi_ude_chord_min", 2.7)):
-            secondary = ude
-        if secondary != ATTR_CODE_UNDECIDED:
-            secondary_score = max(
-                secondary_score,
-                scores.get(secondary, 0.0),
-                float(secondary_cfg.get("explicit_score_floor", 0.35)),
-            )
-
-    confidence_cfg = _rule_section("confidence")
-    if primary == ATTR_CODE_UNDECIDED:
-        confidence = 0.0
-    else:
-        confidence = round(
-            _clip(
-                primary_score - secondary_score * float(confidence_cfg.get("secondary_weight", 0.5)),
-                float(confidence_cfg.get("minimum", 0.05)),
-                float(confidence_cfg.get("maximum", 1.0)),
-            ),
-            3,
-        )
-    return primary, secondary, confidence
+def classify_attr(f):
+    return evaluate_rule_program("classify_attr", f)
 
 
-
-def classify_composite_mask(primary: int, secondary: int, f: dict[str, Any]) -> int:
-    """複合属性の重なりをbit maskで返す。主分類そのものは変更しない。"""
-    cfg = _rule_section("composite")
-    threshold = float(cfg.get("score_threshold", 0.35))
-    scores = _attr_scores(f)
-    mask = 0
-    for code, score in scores.items():
-        if float(score) >= threshold:
-            mask |= attr_bit(code)
-    if primary != ATTR_CODE_UNDECIDED:
-        mask |= attr_bit(primary)
-    if secondary != ATTR_CODE_UNDECIDED:
-        mask |= attr_bit(secondary)
-    return int(mask)
-
-def classify_subcategory(attr: int, f: dict[str, Any]) -> int:
-    """主属性に応じた副分類コードを解析ルールパックに従って返す。"""
-    cfg = _rule_section("subcategory")
-    grid = float(f["grid_bpm"])
-    chord = float(f["avg_chord"])
-    micro = float(f["micro_rate"])
-    m_chord = float(f.get("micro_chord") or 0.0)
-    full_rate = float(f.get("full_rate") or 0.0)
-    full_alt = float(f.get("full_alt_rate") or 0.0)
-    long_jack = float(f.get("long_jack_rate") or 0.0)
-    if attr == ATTR_CODES["16分乱打"]:
-        return (
-            SUBCAT_CODES["高速乱打"]
-            if grid >= float(cfg.get("randa_high_speed_grid_min", 195.0))
-            else SUBCAT_CODES["中速乱打"]
-        )
-    if attr == ATTR_CODES["腕ガチ"]:
-        if full_rate < float(cfg.get("ude_full_rate_none_max_exclusive", 0.015)):
-            return SUBCAT_CODES["全押しなし"]
-        if full_alt >= float(cfg.get("ude_full_alt_min", 0.5)):
-            return SUBCAT_CODES["全押し交互"]
-        return SUBCAT_CODES["全押し多用"]
-    if attr == ATTR_CODES["指ガチ微縦連"]:
-        if long_jack >= float(cfg.get("yubi_long_jack_min", 0.008)):
-            return SUBCAT_CODES["長縦連混じり"]
-        if chord >= float(cfg.get("yubi_chord_min", 2.4)) or (
-            micro > 0 and m_chord >= float(cfg.get("yubi_micro_chord_ratio_min", 0.5)) * micro
-        ):
-            return SUBCAT_CODES["同時押し微縦連"]
-        return SUBCAT_NONE
-    if attr == ATTR_CODES["ディレイ"] and grid >= float(cfg.get("delay_ultra_grid_min", 228.0)):
-        stair_rate = float(f.get("stair_rate") or 0.0)
-        if stair_rate >= float(cfg.get("delay_ultra_stair_rate_min", 0.18)):
-            return SUBCAT_CODES["超高速階段"]
-        return SUBCAT_CODES["超高速乱打"]
-    return SUBCAT_NONE
+def classify_composite_mask(primary, secondary, f):
+    return evaluate_rule_program("classify_composite_mask", primary, secondary, f)
 
 
-def classify_practice_priority(f: dict[str, Any]) -> int:
-    """反復練習素材としての効率が低い譜面なら1を返す。"""
-    cfg = _rule_section("practice_low")
-    duration = float(f.get("chart_seconds") or 0.0)
-    recovery = float(f.get("recovery_sec") or 0.0)
-    last_kill = float(f.get("last_kill") or 0.0)
-    d10 = float(f.get("d10") or 0.0)
-    avg_density = float(f.get("avg_density") or 0.0)
-    stream = float(f.get("stream_sec") or 0.0)
-    duration_min = float(cfg.get("duration_min", 60.0))
-    if duration >= duration_min and recovery / max(duration, 1.0) >= float(cfg.get("recovery_ratio_min", 0.40)):
-        return 1
-    if last_kill >= float(cfg.get("last_kill_min", 2.0)):
-        return 1
-    if avg_density > 0 and d10 / avg_density >= float(cfg.get("burst_density_ratio_min", 2.3)):
-        return 1
-    if stream <= float(cfg.get("stream_max", 10.0)) and duration >= duration_min:
-        return 1
-    return 0
+def classify_subcategory(attr, f):
+    return evaluate_rule_program("classify_subcategory", attr, f)
+
+
+def classify_practice_priority(f):
+    return evaluate_rule_program("classify_practice_priority", f)
+
 
 def analyze_attr_file(path: Path) -> dict[str, Any]:
     """属性解析の入口。特徴量+判定結果の辞書を返す。"""

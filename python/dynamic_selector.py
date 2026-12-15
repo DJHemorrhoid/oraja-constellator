@@ -14,7 +14,7 @@ import urllib.request
 import os
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from contextlib import closing
 from datetime import datetime
 from http import HTTPStatus
@@ -36,6 +36,14 @@ DYNAMIC_FOLDER_LEAF_NAME = "検索結果 1"
 DYNAMIC_RANDOM_FOLDER_NAME = "ランダムコース"
 DYNAMIC_RANDOM_COURSE_NAME = "RANDOM 4"
 DYNAMIC_RANDOM_COURSE_STAGES = 4
+# 「他属性 最大許容度」は詳細傾向ではなく、4つの主属性だけを比較する。
+# 乱打の中速/高速/3-3/4-2/5-1などは同じ「乱打」内の詳細であり、互いを他属性扱いしない。
+MAJOR_ATTR_SCORE_COLUMNS: dict[int, str] = {
+    ATTR_CODES["16分乱打"]: "ca.randa_score",
+    ATTR_CODES["腕ガチ"]: "ca.ude_score",
+    ATTR_CODES["指ガチ微縦連"]: "ca.yubi_score",
+    ATTR_CODES["ディレイ"]: "ca.delay_score",
+}
 # 難易度表管理ツールは8765から連番で空きポートを探すため、その帯域から十分離す。
 DEFAULT_PORT = 18765
 PORT_SCAN_COUNT = 20
@@ -1025,8 +1033,18 @@ def _normalize_slot_name(value: Any) -> str:
 
 def _next_slot_name(con: sqlite3.Connection) -> str:
     existing = {
-        str(row[0] or "").casefold()
-        for row in con.execute("SELECT slot_name FROM bmscf_v2_filter_state")
+        str(row["slot_name"] or "").casefold()
+        for row in con.execute(
+            """
+            SELECT fs.* FROM bmscf_v2_filter_state fs
+            WHERE NOT (
+                fs.slot_id=1 AND fs.active=0 AND COALESCE(fs.table_id,'')=''
+                AND COALESCE(fs.slot_name,'')=?
+                AND NOT EXISTS(SELECT 1 FROM bmscf_v2_slot_selection ss WHERE ss.slot_id=fs.slot_id)
+            )
+            """,
+            (DYNAMIC_FOLDER_LEAF_NAME,),
+        )
     }
     index = 1
     while True:
@@ -1037,17 +1055,43 @@ def _next_slot_name(con: sqlite3.Connection) -> str:
 
 
 def _assert_unique_slot_name(con: sqlite3.Connection, name: str, *, exclude_slot_id: int | None = None) -> None:
-    if exclude_slot_id is None:
-        row = con.execute(
-            "SELECT 1 FROM bmscf_v2_filter_state WHERE lower(slot_name)=lower(?) LIMIT 1", (name,)
-        ).fetchone()
-    else:
-        row = con.execute(
-            "SELECT 1 FROM bmscf_v2_filter_state WHERE slot_id<>? AND lower(slot_name)=lower(?) LIMIT 1",
-            (int(exclude_slot_id), name),
-        ).fetchone()
+    params: list[Any] = [name, DYNAMIC_FOLDER_LEAF_NAME]
+    exclude_sql = ""
+    if exclude_slot_id is not None:
+        exclude_sql = " AND fs.slot_id<>?"
+        params.append(int(exclude_slot_id))
+    row = con.execute(
+        """
+        SELECT 1 FROM bmscf_v2_filter_state fs
+        WHERE lower(fs.slot_name)=lower(?)
+          AND NOT (
+              fs.slot_id=1 AND fs.active=0 AND COALESCE(fs.table_id,'')=''
+              AND COALESCE(fs.slot_name,'')=?
+              AND NOT EXISTS(SELECT 1 FROM bmscf_v2_slot_selection ss WHERE ss.slot_id=fs.slot_id)
+          )
+        """ + exclude_sql + " LIMIT 1",
+        params,
+    ).fetchone()
     if row:
         raise DynamicSelectorError("同じ名前の検索フォルダーが既にあります")
+
+
+def _is_placeholder_slot(row: sqlite3.Row | dict[str, Any], materialized_count: int = 0) -> bool:
+    """旧単一スロット互換の空行は、利用者の「保存した検索」として表示しない。"""
+    try:
+        slot_id = int(row["slot_id"] or 0)
+        active = bool(row["active"])
+        table_id = str(row["table_id"] or "")
+        name = str(row["slot_name"] or "")
+    except Exception:
+        return False
+    return (
+        slot_id == 1
+        and not active
+        and not table_id
+        and int(materialized_count or 0) == 0
+        and name in {"", DYNAMIC_FOLDER_LEAF_NAME}
+    )
 
 
 @serialized_songdata_access
@@ -1064,21 +1108,28 @@ def list_search_slots(song_db: Path) -> list[dict[str, Any]]:
         }
     result: list[dict[str, Any]] = []
     for row in rows:
+        slot_id = int(row["slot_id"])
+        materialized_count = counts.get(slot_id, 0)
+        if _is_placeholder_slot(row, materialized_count):
+            continue
         condition = _condition_from_state_row(row)
         result.append({
-            "slot_id": int(row["slot_id"]),
+            "slot_id": slot_id,
             "name": str(row["slot_name"] or f"検索結果 {row['slot_id']}"),
             "sort_order": int(row["sort_order"] or 0),
             "random_course_enabled": bool(row["random_course_enabled"]),
             "active": bool(row["active"]),
-            "materialized_count": counts.get(int(row["slot_id"]), 0),
+            "materialized_count": materialized_count,
             "condition": condition.to_payload() if condition else None,
         })
     return result
 
 
 @serialized_songdata_access
-def create_search_slot(song_db: Path, *, name: str | None = None, clone_slot_id: int | None = None) -> dict[str, Any]:
+def create_search_slot(
+    song_db: Path, *, name: str | None = None, clone_slot_id: int | None = None,
+    random_course_enabled: bool = True,
+) -> dict[str, Any]:
     with closing(_connect(song_db)) as con:
         con.execute("BEGIN IMMEDIATE")
         max_order = int(con.execute("SELECT COALESCE(MAX(sort_order),-1) FROM bmscf_v2_filter_state").fetchone()[0])
@@ -1115,9 +1166,9 @@ def create_search_slot(song_db: Path, *, name: str | None = None, clone_slot_id:
                     slot_id,slot_name,sort_order,random_course_enabled,active,table_id,
                     level_min_order,level_max_order,attr_enabled,attr_code,include_secondary,
                     lamp_mode,density_mode,randa_speed,randa_shape,updated_at
-                ) VALUES (?,?,?,1,0,'',0,0,0,0,1,'any','any','any','any',?)
+                ) VALUES (?,?,?,?,0,'',0,0,0,0,1,'any','any','any','any',?)
                 """,
-                (new_id, slot_name, max_order + 1, int(time.time())),
+                (new_id, slot_name, max_order + 1, 1 if random_course_enabled else 0, int(time.time())),
             )
         con.commit()
     return next(slot for slot in list_search_slots(song_db) if slot["slot_id"] == new_id)
@@ -1157,17 +1208,37 @@ def update_search_slot(
 def delete_search_slot(song_db: Path, slot_id: int) -> None:
     slot_id = int(slot_id)
     with closing(_connect(song_db)) as con:
-        total = int(con.execute("SELECT COUNT(*) FROM bmscf_v2_filter_state").fetchone()[0])
-        if total <= 1:
-            raise DynamicSelectorError("検索フォルダーは最低1つ残してください")
-        if not con.execute("SELECT 1 FROM bmscf_v2_filter_state WHERE slot_id=?", (slot_id,)).fetchone():
+        row = con.execute("SELECT * FROM bmscf_v2_filter_state WHERE slot_id=?", (slot_id,)).fetchone()
+        if not row:
             raise DynamicSelectorError("検索スロットが見つかりません")
         con.execute("BEGIN IMMEDIATE")
         con.execute("DELETE FROM bmscf_v2_slot_selection WHERE slot_id=?", (slot_id,))
-        con.execute("DELETE FROM bmscf_v2_filter_state WHERE slot_id=?", (slot_id,))
-        rows = con.execute("SELECT slot_id FROM bmscf_v2_filter_state ORDER BY sort_order, slot_id").fetchall()
-        for order, row in enumerate(rows):
-            con.execute("UPDATE bmscf_v2_filter_state SET sort_order=? WHERE slot_id=?", (order, int(row[0])))
+        if slot_id == 1:
+            con.execute("DELETE FROM bmscf_v2_current_selection")
+        total = int(con.execute("SELECT COUNT(*) FROM bmscf_v2_filter_state").fetchone()[0])
+        if total <= 1:
+            # DB互換用の空スロット1だけ残す。UIでは保存済み検索として表示しない。
+            con.execute("DELETE FROM bmscf_v2_filter_state WHERE slot_id=?", (slot_id,))
+            con.execute(
+                """
+                INSERT OR REPLACE INTO bmscf_v2_filter_state(
+                    slot_id,active,table_id,level_min_order,level_max_order,attr_enabled,attr_code,
+                    include_secondary,lamp_mode,updated_at,slot_name,sort_order,random_course_enabled,
+                    density_mode,randa_speed,randa_shape
+                ) VALUES (1,0,'',0,0,0,0,1,'any',0,?,0,1,'any','any','any')
+                """,
+                (DYNAMIC_FOLDER_LEAF_NAME,),
+            )
+        else:
+            con.execute("DELETE FROM bmscf_v2_filter_state WHERE slot_id=?", (slot_id,))
+            rows = con.execute(
+                "SELECT slot_id FROM bmscf_v2_filter_state ORDER BY sort_order, slot_id"
+            ).fetchall()
+            for order, item in enumerate(rows):
+                con.execute(
+                    "UPDATE bmscf_v2_filter_state SET sort_order=? WHERE slot_id=?",
+                    (order, int(item[0])),
+                )
         con.commit()
 
 
@@ -1189,6 +1260,36 @@ def move_search_slot(song_db: Path, slot_id: int, direction: int) -> list[dict[s
             con.commit()
     return list_search_slots(song_db)
 
+
+
+@serialized_songdata_access
+def reorder_search_slots(song_db: Path, slot_ids: Iterable[int]) -> list[dict[str, Any]]:
+    """保存済み検索を、UIから渡された一覧順へまとめて並べ替える。"""
+    requested = [int(value) for value in slot_ids]
+    if len(requested) != len(set(requested)):
+        raise DynamicSelectorError("検索フォルダーの並び順に重複があります")
+    with closing(_connect(song_db)) as con:
+        rows = con.execute(
+            "SELECT * FROM bmscf_v2_filter_state ORDER BY sort_order,slot_id"
+        ).fetchall()
+        counts = {
+            int(row[0]): int(row[1])
+            for row in con.execute(
+                "SELECT slot_id,COUNT(*) FROM bmscf_v2_slot_selection GROUP BY slot_id"
+            )
+        }
+        visible_ids = [
+            int(row["slot_id"]) for row in rows
+            if not _is_placeholder_slot(row, counts.get(int(row["slot_id"]), 0))
+        ]
+        if set(requested) != set(visible_ids) or len(requested) != len(visible_ids):
+            raise DynamicSelectorError("検索フォルダー一覧が更新されています。画面を再読み込みしてください")
+        hidden_ids = [int(row["slot_id"]) for row in rows if int(row["slot_id"]) not in set(visible_ids)]
+        con.execute("BEGIN IMMEDIATE")
+        for order, sid in enumerate([*requested, *hidden_ids]):
+            con.execute("UPDATE bmscf_v2_filter_state SET sort_order=? WHERE slot_id=?", (order, sid))
+        con.commit()
+    return list_search_slots(song_db)
 
 
 NEXT_KINDS: dict[str, dict[str, Any]] = {
@@ -2738,7 +2839,8 @@ def install_dynamic_folder(default_json: Path, song_db: Path) -> Path | None:
     next_roots = _next_folder_groups(song_db)
     managed_root_names = {DYNAMIC_FOLDER_NAME, *LEGACY_DYNAMIC_FOLDER_NAMES, *NEXT_ROOT_FOLDER_NAMES.values()}
 
-    desired_roots = [dynamic_root, *next_roots]
+    # 保存済み検索が0件なら空の「動的検索」ルートは作らない。
+    desired_roots = ([dynamic_root] if result_folders else []) + next_roots
     new_data = [
         item for item in data
         if not (isinstance(item, dict) and str(item.get("name") or "") in managed_root_names)
@@ -2774,6 +2876,33 @@ def _score_cte(score_db: Path | None) -> tuple[str, bool]:
     )
 
 
+def _without_analysis_filters(condition: SearchCondition) -> SearchCondition:
+    """Keep basic search usable when no chart has been analyzed yet."""
+    return replace(
+        condition,
+        attr_enabled=False,
+        attr_code=ATTR_CODE_UNDECIDED,
+        bpm_min=None,
+        bpm_max=None,
+        density_mode="any",
+        density_percent=None,
+        other_attr_max=None,
+        randa_speed="any",
+        randa_shape="any",
+        randa_shape_min=None,
+    )
+
+
+def _has_usable_analysis(con: sqlite3.Connection) -> bool:
+    try:
+        row = con.execute(
+            "SELECT 1 FROM bmscf_chart_analysis WHERE COALESCE(error,'')='' LIMIT 1"
+        ).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+
+
 def _condition_where(
     condition: SearchCondition,
     *,
@@ -2793,13 +2922,12 @@ def _condition_where(
             params.append(condition.attr_code)
         clauses.append("COALESCE(ca.error,'')='' ")
         if condition.other_attr_max is not None:
-            score_columns = {
-                ATTR_CODES["16分乱打"]: "ca.randa_score",
-                ATTR_CODES["腕ガチ"]: "ca.ude_score",
-                ATTR_CODES["指ガチ微縦連"]: "ca.yubi_score",
-                ATTR_CODES["ディレイ"]: "ca.delay_score",
-            }
-            other_columns = [column for code, column in score_columns.items() if code != condition.attr_code]
+            # 詳細傾向はここへ入れない。選択中の主属性を丸ごと除外し、
+            # 残る3つの主属性スコアだけを「他属性」として評価する。
+            other_columns = [
+                column for code, column in MAJOR_ATTR_SCORE_COLUMNS.items()
+                if code != condition.attr_code
+            ]
             if other_columns:
                 clauses.append("MAX(" + ",".join(f"COALESCE({column},0)" for column in other_columns) + ")<=?")
                 params.append(float(condition.other_attr_max))
@@ -2904,16 +3032,21 @@ def resolve_candidate_entries(
     """
     # ランプ/最終プレイ日はプレイ直後にも変化するため、確定集合には含めない。
     # beatoraja側SQLでフォルダーを開くたびに再判定する。
-    where_sql, params = _condition_where(condition, include_live_score_filters=False)
     score_cte, attach_score = _score_cte(env.score_db)
     with closing(_connect(env.song_db, timeout=20)) as con:
+        effective_condition = condition if _has_usable_analysis(con) else _without_analysis_filters(condition)
+        where_sql, params = _condition_where(
+            effective_condition, include_live_score_filters=False
+        )
         if attach_score:
             con.execute("ATTACH DATABASE ? AS scoredb", (str(env.score_db),))
         threshold = density_threshold
-        if condition.density_mode != "any" and threshold is None:
-            threshold = _resolve_density_threshold(con, score_cte, where_sql, params, condition)
+        if effective_condition.density_mode != "any" and threshold is None:
+            threshold = _resolve_density_threshold(
+                con, score_cte, where_sql, params, effective_condition
+            )
         filtered_where_sql, filtered_params = _with_density_clause(
-            where_sql, params, condition, threshold
+            where_sql, params, effective_condition, threshold
         )
         sql = (
             f"WITH {score_cte} "
@@ -3009,14 +3142,20 @@ def query_candidates(
     sort_desc: bool = False,
 ) -> dict[str, Any]:
     limit = max(1, min(int(limit), 1000))
-    where_sql, params = _condition_where(condition)
     score_cte, attach_score = _score_cte(env.score_db)
     with closing(_connect(env.song_db, timeout=20)) as con:
+        analysis_available = _has_usable_analysis(con)
+        effective_condition = condition if analysis_available else _without_analysis_filters(condition)
+        if not analysis_available and sort_key in {"effective_bpm", "trend", "density"}:
+            sort_key, sort_desc = "level", False
+        where_sql, params = _condition_where(effective_condition)
         if attach_score:
             con.execute("ATTACH DATABASE ? AS scoredb", (str(env.score_db),))
-        density_threshold = _resolve_density_threshold(con, score_cte, where_sql, params, condition)
+        density_threshold = _resolve_density_threshold(
+            con, score_cte, where_sql, params, effective_condition
+        )
         filtered_where_sql, filtered_params = _with_density_clause(
-            where_sql, params, condition, density_threshold
+            where_sql, params, effective_condition, density_threshold
         )
         count_sql = (
             f"WITH {score_cte} "
@@ -3032,7 +3171,9 @@ def query_candidates(
             f"WITH {score_cte} "
             "SELECT lower(song.sha256) AS sha256, song.title, song.subtitle, song.artist, "
             "song.minbpm, song.maxbpm, song.notes, song.path, "
-            "tm.level_text, tm.level_order, ca.attr, ca.attr2, ca.grid_bpm, ca.attr_conf, ca.avg_density, "
+            "tm.level_text, tm.level_order, "
+            "CASE WHEN ca.sha256 IS NOT NULL AND COALESCE(ca.error,'')='' THEN 1 ELSE 0 END AS analysis_available, "
+            "ca.attr, ca.attr2, ca.grid_bpm, ca.attr_conf, ca.avg_density, "
             "ca.avg_chord, ca.chord_ge3, ca.micro_rate, ca.subgrid_rate, "
             "ca.randa_33_rate, ca.randa_42_rate, ca.randa_51_rate, "
             "COALESCE(sc.clear,0) AS clear, sc.minbp, COALESCE(sc.playcount,0) AS playcount, "
@@ -3046,7 +3187,7 @@ def query_candidates(
             "ORDER BY tm.level_order, lower(song.title), lower(song.subtitle)"
         )
         all_rows = [dict(row) for row in con.execute(list_sql, filtered_params).fetchall()]
-        rows = _sort_candidate_rows(all_rows, condition, sort_key, sort_desc)[:limit]
+        rows = _sort_candidate_rows(all_rows, effective_condition, sort_key, sort_desc)[:limit]
         membership_map: dict[str, list[dict[str, Any]]] = {}
         result_hashes = [str(row.get("sha256") or "") for row in rows if row.get("sha256")]
         if result_hashes:
@@ -3083,6 +3224,7 @@ def query_candidates(
                 notes[str(row["sha256"])] = str(row["memo"] or "")
 
     for row in rows:
+        row_analysis_available = bool(row.get("analysis_available"))
         code1 = int(row.get("attr") or 0)
         code2 = int(row.get("attr2") or 0)
         grid_for_label = float(row.get("grid_bpm") or 0.0)
@@ -3090,8 +3232,8 @@ def query_candidates(
             if code == ATTR_CODES["16分乱打"] and grid_for_label > 0:
                 return "高速乱打" if grid_for_label >= 195.0 else "中速乱打"
             return ATTR_LABELS.get(code, "判定保留" if code == 0 else "")
-        row["attr_label"] = display_attr_label(code1)
-        row["attr2_label"] = display_attr_label(code2) if code2 else ""
+        row["attr_label"] = display_attr_label(code1) if row_analysis_available else ""
+        row["attr2_label"] = display_attr_label(code2) if row_analysis_available and code2 else ""
         row["clear_label"] = CLEAR_LABELS.get(int(row.get("clear") or 0), str(row.get("clear") or 0))
         try:
             raw_scores = _attr_scores({
@@ -3100,7 +3242,7 @@ def query_candidates(
                 "chord_ge3": float(row.get("chord_ge3") or 0.0),
                 "micro_rate": float(row.get("micro_rate") or 0.0),
                 "subgrid_rate": float(row.get("subgrid_rate") or 0.0),
-            })
+            }) if row_analysis_available else {}
         except Exception:
             raw_scores = {}
         ude_score = float(raw_scores.get(ATTR_CODES["腕ガチ"], 0.0) or 0.0)
@@ -3129,7 +3271,7 @@ def query_candidates(
             "mid_randa": round(min(1.0, max(0.0, randa_score * mid_weight)), 4),
             "high_randa": round(min(1.0, max(0.0, randa_score * high_weight)), 4),
             "delay": round(min(1.0, max(0.0, delay_score)), 4),
-        }
+        } if row_analysis_available else None
         last_play = int(row.get("last_play") or 0)
         row["last_play_days"] = int(max(0, int(time.time()) - last_play) // 86400) if last_play > 0 else None
         memberships = membership_map.get(str(row.get("sha256") or ""), [])
@@ -3147,7 +3289,8 @@ def query_candidates(
         "total": total,
         "shown": len(rows),
         "items": rows,
-        "condition": condition.to_payload(),
+        "condition": effective_condition.to_payload(),
+        "analysis_available": analysis_available,
         "density_threshold": density_threshold,
         "sort_key": sort_key,
         "sort_desc": sort_desc,
@@ -3290,35 +3433,68 @@ def _probe_dynamic_selector_server(port: int, timeout: float = 0.35) -> dict[str
         return None
 
 
+def probe_dynamic_selector_server(
+    start_port: int = DEFAULT_PORT,
+    *,
+    port_count: int = PORT_SCAN_COUNT,
+    timeout: float = 0.35,
+) -> dict[str, Any] | None:
+    """実行中のoraja-constellator動的検索サーバーをローカルPC上で探す。"""
+    for port in range(int(start_port), int(start_port) + max(1, int(port_count))):
+        info = _probe_dynamic_selector_server(port, timeout=timeout)
+        if info is not None:
+            return info
+    return None
+
+
+def request_dynamic_selector_stop(port: int, timeout: float = 2.0) -> dict[str, Any]:
+    """ローカルPC上の動的検索サーバーへ安全な停止要求を送る。"""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/api/control/stop",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": f"oraja-constellator/{APP_VERSION} local-control",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            payload = json.loads(response.read(65536).decode("utf-8"))
+    except Exception as exc:
+        raise DynamicSelectorError(f"動的検索サーバーへ停止要求を送れませんでした: {exc}") from exc
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        raise DynamicSelectorError("動的検索サーバーから正常な停止応答を受け取れませんでした")
+    return payload
+
+
 HTML_APP = r'''<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>oraja-constellator 動的検索</title>
 <style>
 :root{color-scheme:dark;--bg:#0c1020;--card:#171d34;--card2:#202844;--text:#f4f6ff;--muted:#aab2d0;--accent:#8ca7ff;--ok:#7ee2aa;--warn:#ffd37e;--danger:#ff8c9e;--line:#303a60}
 *{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#090d1a,#11172c 45%,#0a0e1b);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif;min-height:100vh}header{position:sticky;top:0;z-index:5;padding:13px 15px;background:rgba(9,13,26,.94);border-bottom:1px solid var(--line);backdrop-filter:blur(12px)}header h1{font-size:18px;margin:0}header p{font-size:11px;color:var(--muted);margin:4px 0 0}.ui-version{font-size:10px;color:#8fa1d7;margin-left:6px}
-main{max-width:1480px;margin:auto;padding:9px 10px 92px}.card{background:rgba(23,29,52,.97);border:1px solid var(--line);border-radius:13px;padding:10px;margin-bottom:8px;box-shadow:0 10px 26px rgba(0,0,0,.2)}.card-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}.card-title strong{font-size:14px}.muted{color:var(--muted)}.small{font-size:10px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.wide{grid-column:1/-1}label{display:block;color:var(--muted);font-size:11px;margin-bottom:4px}select,input,textarea,button{font:inherit}select,input[type=number],input[type=text],textarea{width:100%;background:var(--card2);color:var(--text);border:1px solid #44517d;border-radius:8px;padding:8px;outline:none}textarea{min-height:130px}.range{display:grid;grid-template-columns:1fr 25px 1fr;align-items:center;gap:4px}.range span{text-align:center;color:var(--muted)}.check{display:flex;align-items:center;gap:8px;min-height:42px}.check input{width:19px;height:19px}.actions{display:flex;gap:7px;flex-wrap:wrap}.actions button,button.primary,button.apply{border:0;border-radius:10px;padding:10px 13px;font-weight:700;background:#344267;color:var(--text)}button.primary{background:var(--accent);color:#0b1020}button.apply{background:var(--ok);color:#07150d}button.danger{background:#5a2934;color:#ffdce3}button:disabled{opacity:.45}.slot-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,.65fr);gap:8px}.slot-buttons{margin-top:8px}.restart-note{font-size:10px;color:var(--warn);margin-top:7px;min-height:14px}.summary{display:flex;align-items:baseline;gap:7px}.count{font-size:29px;font-weight:800}#message{min-height:20px;margin-top:8px;font-size:12px;color:var(--muted)}#message.ok{color:var(--ok)}#message.error{color:var(--danger)}.ok{color:var(--ok)!important}.error{color:var(--danger)!important}
+main{max-width:1480px;margin:auto;padding:9px 10px 92px}.card{background:rgba(23,29,52,.97);border:1px solid var(--line);border-radius:13px;padding:10px;margin-bottom:8px;box-shadow:0 10px 26px rgba(0,0,0,.2)}.card-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}.card-title strong{font-size:14px}.muted{color:var(--muted)}.small{font-size:10px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.wide{grid-column:1/-1}label{display:block;color:var(--muted);font-size:11px;margin-bottom:4px}select,input,textarea,button{font:inherit}select,input[type=number],input[type=text],textarea{width:100%;background:var(--card2);color:var(--text);border:1px solid #44517d;border-radius:8px;padding:8px;outline:none}textarea{min-height:130px}.range{display:grid;grid-template-columns:1fr 25px 1fr;align-items:center;gap:4px}.range span{text-align:center;color:var(--muted)}.check{display:flex;align-items:center;gap:8px;min-height:42px}.check input{width:19px;height:19px}.actions{display:flex;gap:7px;flex-wrap:wrap}.actions button,button.primary,button.apply{border:0;border-radius:10px;padding:10px 13px;font-weight:700;background:#344267;color:var(--text)}button.primary{background:var(--accent);color:#0b1020}button.apply{background:var(--ok);color:#07150d}button.danger{background:#5a2934;color:#ffdce3}button:disabled{opacity:.45}.slot-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(180px,.65fr);gap:8px}.slot-buttons{margin-top:8px}.restart-note{font-size:10px;color:var(--warn);margin-top:7px;min-height:14px}.saved-slots{display:grid;gap:6px;margin-top:7px}.saved-slot{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:7px;align-items:center;background:var(--card2);border:1px solid #354064;border-radius:9px;padding:7px}.saved-slot.editing{border-color:var(--accent);box-shadow:0 0 0 1px rgba(140,167,255,.2) inset}.saved-slot.dragging{opacity:.45}.saved-slot.drag-over{border-color:var(--ok)}.saved-slot-handle{cursor:grab;user-select:none;text-align:center;color:#7f8db8;font-size:18px;line-height:32px}.saved-slot-handle:active{cursor:grabbing}.saved-slot-name{font-size:12px;font-weight:760;word-break:break-word}.saved-slot-meta{font-size:9.5px;color:var(--muted);margin-top:2px}.saved-slot-actions{display:flex;gap:4px;align-items:center}.saved-slot-actions button{border:0;border-radius:7px;background:#344267;color:var(--text);padding:6px 7px;font-size:10px;font-weight:700}.saved-slot-actions button.icon{min-width:28px;padding:6px 5px}.saved-slot-actions button.danger{background:#5a2934}.edit-box{border:1px solid #4a5b8f;border-radius:10px;padding:8px;background:#121a31;margin-top:7px}.mode-pill{display:inline-block;border-radius:999px;padding:2px 7px;font-size:9px;font-weight:800;background:#2c3657;color:#cfd8ff}.mode-pill.edit{background:#3a533f;color:#caffd4}.summary{display:flex;align-items:baseline;gap:7px}.count{font-size:29px;font-weight:800}#message{min-height:20px;margin-top:8px;font-size:12px;color:var(--muted)}#message.ok{color:var(--ok)}#message.error{color:var(--danger)}.ok{color:var(--ok)!important}.error{color:var(--danger)!important}
 .randa-box{border:1px solid #39456f;background:#131a31;border-radius:11px;padding:10px}.randa-box.disabled{opacity:.45}.randa-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}.results{display:grid;gap:6px}.chart{position:relative;overflow:hidden;background:var(--card2);border:1px solid #354064;border-radius:11px;padding:9px 10px 8px 15px;min-height:82px}.lamp-strip{position:absolute;left:0;top:0;bottom:0;width:5px;background:#596275}.lamp-0{background:#4f586a}.lamp-1{background:#7c8290}.lamp-2{background:#d84cff}.lamp-3{background:#ff69c9}.lamp-4{background:#45d96b}.lamp-5{background:#4d9cff}.lamp-6{background:#ff4149}.lamp-7{background:#ffd632}.lamp-8{background:linear-gradient(180deg,#ff4d4d 0 18%,#ffcf33 18% 38%,#5be37a 38% 58%,#4d9cff 58% 78%,#c77dff 78% 100%)}.lamp-9{background:#f6f7ff}.lamp-10{background:linear-gradient(180deg,#fff,#7ee2ff)}.chart-head{display:flex;align-items:flex-start;gap:7px}.chart-title{font-size:15px;line-height:1.25;font-weight:780;word-break:break-word;flex:1;min-width:0}.memo-btn{position:relative;flex:0 0 30px;width:30px;height:30px;padding:0;border:1px solid #52618f;border-radius:8px;background:transparent;color:var(--muted);display:grid;place-items:center}.memo-btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.memo-btn.has-memo{color:var(--warn)}.chart-sub{display:flex;flex-wrap:wrap;gap:0 7px;color:var(--muted);font-size:11.5px;margin-top:1px}.chart-meta-item{white-space:nowrap}.chart-meta-memberships{color:#d5dbf2;font-weight:650}.chart-bottom{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-top:5px}.trend-block{min-width:174px}.trend-caption{font-size:10px;color:#cfd6f4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:2px}.trend-gauges{display:flex;align-items:flex-end;gap:1px;height:31px}.trend-gauge{width:15px;display:grid;grid-template-rows:22px 9px;justify-items:center;align-items:end}.trend-gauge.randa-detail{width:12px}.trend-track{width:9px;height:22px;border-radius:3px;background:#2a3354;display:flex;align-items:flex-end;overflow:hidden}.trend-gauge.randa-detail .trend-track{width:7px}.trend-fill{width:100%;min-height:1px;background:#8ca7ff}.trend-gauge.is-primary .trend-fill{background:#b8c8ff}.trend-gauge.is-secondary .trend-fill{background:#8097e8}.trend-label{font-size:7px;line-height:9px;color:var(--muted)}.trend-sep{width:1px;height:25px;background:#3a456d;margin:0 2px 2px}.chart-stats{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 7px;color:#c3cae4;font-size:10px;text-align:right}.chart-stat{white-space:nowrap}.chart-stat::before{content:'·';margin-right:5px;color:#657092}.chart-stat:first-child::before{display:none}.sort-controls{display:grid;grid-template-columns:1fr minmax(115px,.45fr);gap:8px}
 .tabs{display:flex;gap:6px;position:sticky;top:65px;z-index:4;background:rgba(12,16,32,.94);padding:5px 0 8px;margin-bottom:2px}.tab-btn{flex:1;border:1px solid var(--line);background:#1b2340;color:var(--muted);border-radius:9px;padding:8px;font-weight:750}.tab-btn.active{background:var(--accent);color:#0b1020;border-color:transparent}.hidden{display:none!important}.compact-card .card-title{margin-bottom:7px}.compact-grid{gap:6px}.compact-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.compact-details{border-top:1px solid #303a60;margin-top:7px;padding-top:6px}.compact-details summary{cursor:pointer;color:#dce2fa;font-size:11px;font-weight:700;list-style:none}.compact-details summary::-webkit-details-marker{display:none}.compact-details summary::before{content:'＋';color:var(--accent);margin-right:6px}.compact-details[open] summary::before{content:'－'}.details-body{margin-top:7px}.search-actions{margin-top:8px}.result-summary{display:grid;grid-template-columns:auto minmax(220px,.7fr);align-items:center;gap:7px}.result-summary #hint{grid-column:1/-1}.sort-inline{display:grid;grid-template-columns:1fr minmax(110px,.45fr);gap:6px}.next-help{font-size:11px;margin:0 0 8px;line-height:1.45}.next-list{display:grid;gap:6px}.next-source{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:7px;align-items:center;background:var(--card2);border:1px solid #354064;border-radius:9px;padding:8px}.next-source-title{font-size:12px;font-weight:750;line-height:1.3;word-break:break-word}.next-source-meta{font-size:10px;color:var(--muted);margin-top:2px}.next-source button{border:0;border-radius:8px;padding:7px 9px;background:#344267;color:var(--text);font-size:10px;font-weight:700}.next-source.excluded{opacity:.82}.next-source-check{width:17px;height:17px;margin:0}.next-bulk{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 7px}.next-bulk button{padding:6px 8px;font-size:10px}.next-subheading{font-size:10px;font-weight:800;color:#d9e1ff;margin:7px 0 2px;padding-top:5px;border-top:1px solid #303a60}.next-source.excluded button{background:#3d5d4a;color:#dfffea}.next-recs{grid-column:1/-1;border-top:1px solid #354064;padding-top:6px}.next-recs summary{cursor:pointer;font-size:10px;color:#cfd6f4}.next-rec{padding:7px 0;border-bottom:1px solid #2d3759}.next-rec:last-child{border-bottom:0}.next-rec-title{font-size:11px;font-weight:700}.next-rec-meta{font-size:9.5px;color:var(--muted);margin-top:2px}.next-mode{display:inline-block;border-radius:999px;padding:2px 6px;background:#344267;color:#e8edff;margin-right:5px}.next-mode.expand{background:#4a4430;color:#fff0b5}.next-mode.adjacent{background:#334d47;color:#c9ffe7}.next-feedback{display:inline-flex;gap:4px;margin-left:6px}.next-feedback button{padding:3px 6px;font-size:9px;background:#2c3657}.next-feedback button.active{outline:1px solid var(--accent);background:#4a5d91}.next-badge{display:inline-block;margin-left:5px;padding:1px 5px;border-radius:999px;background:#59482f;color:#ffe1a3;font-size:9px}.empty-state{padding:9px;color:var(--muted);font-size:11px;text-align:center;border:1px dashed #3a456d;border-radius:9px}
-.search-workspace,.next-columns{display:block}.search-results-pane{min-width:0}.next-column{min-width:0}.search-count-block{display:flex;align-items:baseline;gap:7px;margin-top:9px;padding-top:8px;border-top:1px solid #303a60}.search-count-block .count{font-size:27px}.search-count-note{margin-top:2px}.result-tools{display:grid;gap:6px}.next-excluded-heading{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:11px 1px 7px}.next-excluded-heading strong{font-size:14px}
-@media(min-width:1000px){.search-workspace{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:10px;align-items:start;height:calc(100dvh - 162px);max-height:calc(100dvh - 162px);overflow:hidden}.search-controls{min-width:0;height:100%;overflow-y:auto;overscroll-behavior:contain;padding-right:2px}.search-results-pane{min-width:0;height:100%;overflow-y:auto;overscroll-behavior:contain;padding-right:3px}.search-controls>.card:last-child,.search-results-pane>.card:last-child{margin-bottom:0}.next-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}.next-columns>.card{margin-bottom:8px}}
+.search-workspace,.next-columns{display:block}.search-results-pane{min-width:0}.next-column{min-width:0}.search-count-block{display:flex;align-items:baseline;gap:7px;margin-top:9px;padding-top:8px;border-top:1px solid #303a60}.search-count-block .count{font-size:27px}.search-count-note{margin-top:2px}.result-tools{display:grid;gap:6px}.next-excluded-heading{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:11px 1px 7px}.next-excluded-heading strong{font-size:14px}.apply-guide{margin-top:8px;padding:8px 9px;border:1px solid #3d4b78;border-radius:9px;background:#121a31;font-size:10.5px;line-height:1.5;color:#dbe3ff}.apply-guide strong{display:block;font-size:11px;margin-bottom:2px;color:#f1f4ff}.apply-guide .apply-guide-state{color:var(--ok);font-weight:750}.apply-guide.new .apply-guide-state{color:var(--warn)}
+@media(min-width:1000px){body.search-layout-active{overflow:hidden}.search-workspace{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:10px;align-items:stretch;height:var(--search-workspace-height,calc(100dvh - 170px));max-height:none;min-height:260px;overflow:hidden}.search-controls,.search-results-pane{min-width:0;min-height:0;height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scroll-padding-top:8px}.search-controls{padding:1px 4px 1px 1px}.search-results-pane{padding:1px 4px 1px 1px}.search-controls>.card:first-child,.search-results-pane>.card:first-child{margin-top:0}.search-controls>.card:last-child,.search-results-pane>.card:last-child{margin-bottom:0}.next-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}.next-columns>.card{margin-bottom:8px}}
 @media(min-width:1000px) and (max-width:1199px){.search-controls .grid,.search-controls .slot-main,.search-controls .randa-grid,.search-controls .compact-grid.three{grid-template-columns:1fr}.search-controls .wide{grid-column:auto}}
 @media(min-width:1200px){.search-workspace{grid-template-columns:minmax(360px,.82fr) minmax(520px,1.18fr)}}
 footer{position:fixed;bottom:0;left:0;right:0;padding:9px 12px calc(9px + env(safe-area-inset-bottom));background:rgba(9,13,26,.96);border-top:1px solid var(--line);display:flex;gap:8px;z-index:6}footer button{flex:1;min-height:47px}dialog{width:min(92vw,600px);border:1px solid var(--line);border-radius:15px;background:var(--card);color:var(--text);padding:15px}dialog::backdrop{background:rgba(0,0,0,.72)}
-@media(max-width:620px){.grid,.slot-main,.randa-grid,.compact-grid.three{grid-template-columns:1fr}.wide{grid-column:auto}.card{border-radius:13px}.chart-title{font-size:14px}.chart-bottom{gap:5px}.trend-block{min-width:164px}.chart-stats{font-size:9.5px;max-width:42%}.slot-buttons button{flex:1}.randa-grid{gap:7px}}
+@media(max-width:620px){.grid,.slot-main,.randa-grid,.compact-grid.three{grid-template-columns:1fr}.wide{grid-column:auto}.card{border-radius:13px}.chart-title{font-size:14px}.chart-bottom{gap:5px}.trend-block{min-width:164px}.chart-stats{font-size:9.5px;max-width:42%}.slot-buttons button{flex:1}.randa-grid{gap:7px}.saved-slot{grid-template-columns:24px minmax(0,1fr)}.saved-slot-actions{grid-column:2;justify-content:flex-start;flex-wrap:wrap}}
 </style></head><body>
-<header><h1>oraja-constellator <span class="ui-version">v__APP_VERSION__</span></h1><p>名前付き検索フォルダーを複数保持し、スマホから個別に更新できます</p></header>
+<header><h1>oraja-constellator <span class="ui-version">v__APP_VERSION__</span></h1><p>新規検索を基本に、必要な検索だけフォルダーとして保存・編集できます</p></header>
 <main>
 <nav class="tabs"><button id="tabSearch" class="tab-btn active">検索</button><button id="tabNext" class="tab-btn">NEXT</button></nav>
 <div id="searchPanel" class="tab-panel">
-<div class="search-workspace"><div class="search-controls">
-<section class="card compact-card"><div class="card-title"><strong>出力先</strong><span class="muted small" id="activeSlotLabel"></span></div>
-<div><label for="slotSelect">検索フォルダー</label><select id="slotSelect"></select></div>
-<details class="compact-details"><summary>フォルダー名・RANDOM・並びを編集</summary><div class="details-body">
-<div class="slot-main"><div><label for="slotName">フォルダー名</label><input id="slotName" type="text" maxlength="80"></div><div class="check"><input id="slotRandom" type="checkbox" checked><span>RANDOM 4を作る</span></div></div>
-<div class="actions slot-buttons"><button id="slotSave">保存</button><button id="slotAdd">＋追加</button><button id="slotClone">複製</button><button id="slotUp">↑</button><button id="slotDown">↓</button><button id="slotDelete" class="danger">削除</button></div></div></details>
+<div id="searchWorkspace" class="search-workspace"><div id="searchControls" class="search-controls">
+<section class="card compact-card"><div class="card-title"><strong>保存した検索結果</strong><span id="savedSlotCount" class="muted small"></span></div>
+<div id="editSlotBox" class="edit-box hidden"><div class="slot-main"><div><label for="slotName">編集中のフォルダー名</label><input id="slotName" type="text" maxlength="80"></div><div class="check"><input id="slotRandom" type="checkbox" checked><span>RANDOM 4を作る</span></div></div></div>
+<div class="muted small">≡をドラッグして並べ替え。タッチ操作では▲▼も使えます。</div><div id="savedSlots" class="saved-slots"></div>
 <div class="restart-note" id="restartNote"></div></section>
 
-<section class="card compact-card"><div class="card-title"><strong>検索条件</strong><span class="muted small">基本条件を常時表示</span></div>
+<section class="card compact-card"><div class="card-title"><strong id="searchModeTitle">検索条件</strong><span id="searchModePill" class="mode-pill">NEW</span></div>
 <div class="grid compact-grid">
 <div class="wide"><label for="table">難易度表</label><select id="table"></select></div>
 <div class="wide"><label>レベル範囲</label><div class="range"><select id="levelMin"></select><span>～</span><select id="levelMax"></select></div></div>
@@ -3328,11 +3504,11 @@ footer{position:fixed;bottom:0;left:0;right:0;padding:9px 12px calc(9px + env(sa
 <details class="compact-details"><summary>プレイ状況</summary><div class="details-body grid compact-grid"><div><label for="lamp">ランプ</label><select id="lamp"></select></div><div><label for="lastPlayDays">最終プレイから（n日以上）</label><input id="lastPlayDays" type="number" min="0" max="36500" step="1" placeholder="指定なし"></div></div></details>
 <details class="compact-details"><summary>詳細条件・乱打細分類</summary><div class="details-body grid compact-grid">
 <div class="wide randa-box" id="randaBox"><div class="randa-grid"><div><label for="randaSpeed">乱打速度帯</label><select id="randaSpeed"><option value="any">指定なし</option><option value="mid">中速乱打 (&lt;195)</option><option value="high">高速乱打 (≥195)</option></select></div><div><label for="randaShape">配置形状</label><select id="randaShape"><option value="any">指定なし</option><option value="33">3-3</option><option value="42">4-2系</option><option value="51">5-1系</option></select></div><div><label for="randaShapeMin">最低出現率（%）</label><input id="randaShapeMin" type="number" min="0" max="100" step="1" placeholder="指定なし"></div></div></div>
-<div><label for="otherAttrMax">他属性 最大許容度（%）</label><input id="otherAttrMax" type="number" min="0" max="100" step="1" placeholder="指定なし"></div>
+<div><label for="otherAttrMax">他の主属性 最大許容度（%）</label><input id="otherAttrMax" type="number" min="0" max="100" step="1" placeholder="指定なし"><div class="muted small" style="margin-top:4px">腕ガチ / 指ガチ / 乱打 / ディレイの4属性単位。中速・高速・3-3等の乱打詳細は同じ乱打として扱います。</div></div>
 <div><label for="densityMode">平均密度順位</label><select id="densityMode"><option value="any">指定なし</option><option value="top">上位</option><option value="bottom">下位</option></select></div><div><label for="densityPercent">割合（%）</label><input id="densityPercent" type="number" min="0.1" max="100" step="0.1" value="25"></div>
 </div></details>
-<div class="actions search-actions"><button id="reset">反映中条件へ戻す</button><button id="search" class="primary">候補を検索</button></div><div class="search-count-block"><span class="count" id="count">—</span><span>譜面</span><span class="muted" id="shown"></span></div><div class="muted small search-count-note" id="hint">条件を設定すると候補が表示されます。</div><div id="message"></div></section>
-</div><div class="search-results-pane">
+<div class="actions search-actions"><button id="reset">条件を初期化</button><button id="search" class="primary">候補を検索</button></div><div id="applyGuide" class="apply-guide new"><strong>beatorajaへの反映</strong><div id="applyGuideText">下の「この検索結果をフォルダーとして保存」で追加します。新しいフォルダーを表示するにはbeatorajaを再起動してください。</div></div><div class="search-count-block"><span class="count" id="count">—</span><span>譜面</span><span class="muted" id="shown"></span></div><div class="muted small search-count-note" id="hint"></div><div id="message"></div></section>
+</div><div id="searchResultsPane" class="search-results-pane">
 <section class="card compact-card result-tools"><div class="card-title"><strong>検索結果</strong><span class="muted small">結果だけスクロール</span></div><div class="sort-inline"><select id="sortKey"><option value="level">難易度表レベル</option><option value="effective_bpm">実質BPM</option><option value="trend">指定傾向の強さ</option><option value="density">平均密度</option><option value="minbp">BP</option><option value="last_play">最終プレイ</option><option value="title">曲名</option></select><select id="sortDir"><option value="asc">昇順</option><option value="desc">降順</option></select></div></section>
 <section class="results" id="results"></section>
 </div></div>
@@ -3356,14 +3532,16 @@ footer{position:fixed;bottom:0;left:0;right:0;padding:9px 12px calc(9px + env(sa
 </div>
 </div>
 </main>
-<footer id="searchFooter"><button id="apply" class="apply">このフォルダーへ反映</button></footer>
+<footer id="searchFooter"><button id="saveSearch" class="apply">この検索結果をフォルダーとして保存</button><button id="finishEdit" class="primary hidden">保存して終了</button></footer>
+<dialog id="saveSearchDialog"><h2>検索結果を保存</h2><div><label for="saveSearchName">フォルダー名</label><input id="saveSearchName" type="text" maxlength="80"></div><div class="check"><input id="saveSearchRandom" type="checkbox" checked><span>RANDOM 4を作る</span></div><div class="actions" style="margin-top:10px"><button id="saveSearchCancel">キャンセル</button><button id="saveSearchConfirm" class="primary">保存</button></div></dialog>
 <dialog id="memoDialog"><h2 id="memoTitle">メモ</h2><textarea id="memoText"></textarea><div class="actions" style="margin-top:10px"><button id="memoCancel">キャンセル</button><button id="memoSave" class="primary">保存</button></div></dialog>
 <script>
-const $=id=>document.getElementById(id);let options=null,slots=[],activeSlotId=null,lastResult=null,memoSha='',timer=null,nextState=null;const nextSelectedActive=new Set(),nextSelectedExcluded=new Set();
+const $=id=>document.getElementById(id);let options=null,slots=[],editingSlotId=null,lastResult=null,memoSha='',timer=null,nextState=null,dragSlotId=null;const nextSelectedActive=new Set(),nextSelectedExcluded=new Set();
 async function api(path,method='GET',body=null){const res=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):null});const data=await res.json().catch(()=>({error:'応答を読み取れません'}));if(!res.ok)throw new Error(data.error||'処理に失敗しました');return data}
 function msg(text,kind=''){const el=$('message');el.textContent=text;el.className=kind}
 function nextMsg(text,kind=''){const el=$('nextMessage');el.textContent=text;el.className='small '+(kind||'muted')}
-function setTab(name){const isNext=name==='next';$('searchPanel').classList.toggle('hidden',isNext);$('nextPanel').classList.toggle('hidden',!isNext);$('searchFooter').classList.toggle('hidden',isNext);$('tabSearch').classList.toggle('active',!isNext);$('tabNext').classList.toggle('active',isNext);if(isNext)loadNext()}
+function layoutSearchWorkspace(resetTop=false){const workspace=$('searchWorkspace');if(!workspace)return;const desktop=window.innerWidth>=1000&&!$('searchPanel').classList.contains('hidden');document.body.classList.toggle('search-layout-active',desktop);if(!desktop){workspace.style.removeProperty('--search-workspace-height');workspace.style.removeProperty('height');return}if(resetTop)window.scrollTo(0,0);const footer=$('searchFooter');const footerHeight=footer&&!footer.classList.contains('hidden')?footer.getBoundingClientRect().height:0;const top=Math.max(0,workspace.getBoundingClientRect().top);const available=Math.max(260,window.innerHeight-top-footerHeight-8);workspace.style.setProperty('--search-workspace-height',available+'px');workspace.style.height=available+'px';if(resetTop){$('searchControls').scrollTop=0;$('searchResultsPane').scrollTop=0}}
+function setTab(name){const isNext=name==='next';$('searchPanel').classList.toggle('hidden',isNext);$('nextPanel').classList.toggle('hidden',!isNext);$('searchFooter').classList.toggle('hidden',isNext);$('tabSearch').classList.toggle('active',!isNext);$('tabNext').classList.toggle('active',isNext);layoutSearchWorkspace(!isNext);if(isNext)loadNext()}
 function nextReasonText(rec){const r=rec.reason||{};if(r.mode==='expand'){const label=r.axis_label||'負荷';let delta='';if(r.axis==='grid_bpm')delta=`BPM ${Math.round(Number(r.before||0))}→${Math.round(Number(r.after||0))}`;else if(r.axis==='difficulty')delta=`難度 ${Number(r.before||0).toFixed(1)}→${Number(r.after||0).toFixed(1)}`;else if(['chord_ge3','micro_rate','subgrid_rate','randa_33_rate','randa_42_rate','randa_51_rate'].includes(r.axis))delta=`${label} ${Math.round(Number(r.before||0)*100)}→${Math.round(Number(r.after||0)*100)}%`;else delta=`${label} ${Number(r.before||0).toFixed(1)}→${Number(r.after||0).toFixed(1)}`;return delta}if(r.mode==='adjacent')return (r.edge||'隣接技能')+'の橋渡し';return 'ほぼ同条件'}
 async function sendNextFeedback(kind,sourceSha,targetSha,value){try{const data=await api('/api/next','POST',{action:'feedback',kind,source_sha256:sourceSha,target_sha256:targetSha,feedback:value});renderNext(data);nextMsg(value>0?'「合う」と記録しました。次回NEXT更新から順位へ弱く反映します。':value<0?'「ずれてる」と記録しました。次回NEXT更新から順位へ弱く反映します。':'評価を解除しました。','ok')}catch(e){nextMsg(e.message,'error')}}
 function nextRecommendationNode(rec,kind,sourceSha){const div=document.createElement('div');div.className='next-rec';const title=document.createElement('div');title.className='next-rec-title';title.textContent=(rec.reason?.target_level?rec.reason.target_level+'・':'')+(rec.target_title||'無題')+(rec.target_subtitle?' ['+rec.target_subtitle+']':'');div.appendChild(title);const meta=document.createElement('div');meta.className='next-rec-meta';const badge=document.createElement('span');badge.className='next-mode '+(rec.mode||'');badge.textContent=rec.reason?.mode_label||rec.mode||'再現';meta.appendChild(badge);meta.appendChild(document.createTextNode(nextReasonText(rec)));const fb=document.createElement('span');fb.className='next-feedback';for(const [v,t] of [[1,'👍'],[-1,'👎']]){const b=document.createElement('button');b.textContent=t;if(Number(rec.feedback||0)===v)b.classList.add('active');b.onclick=()=>sendNextFeedback(kind,sourceSha,rec.target_sha256,Number(rec.feedback||0)===v?0:v);fb.appendChild(b)}meta.appendChild(fb);div.appendChild(meta);return div}
@@ -3380,35 +3558,69 @@ function visibleNextItems(kind,excluded){if(!nextState)return[];if(excluded)retu
 function selectAllNext(kind,excluded){const set=excluded?nextSelectedExcluded:nextSelectedActive;for(const item of visibleNextItems(kind,excluded))set.add(nextKey(item));renderNext(nextState)}
 async function bulkNextExcluded(excluded,kind=null){const set=excluded?nextSelectedActive:nextSelectedExcluded;const items=[];for(const key of set){const pos=key.indexOf(':');const k=key.slice(0,pos),sha=key.slice(pos+1);if(kind&&k!==kind)continue;items.push({kind:k,sha256:sha})}if(!items.length){nextMsg('対象を選択してください。','error');return}try{nextMsg(excluded?'選択した起点をまとめて外しています…':'選択した起点をまとめて戻しています…');const data=await api('/api/next','POST',{action:'exclude_many',items,excluded});nextSelectedActive.clear();nextSelectedExcluded.clear();renderNext(data);nextMsg(excluded?`${items.length}件をNEXTから外しました。`:`${items.length}件をNEXTへ戻しました。`,'ok')}catch(e){nextMsg(e.message,'error')}}
 function fillSelect(el,items,valueKey,labelKey){el.innerHTML='';for(const item of items){const o=document.createElement('option');o.value=item[valueKey];o.textContent=item[labelKey];el.appendChild(o)}}
-function activeSlot(){return slots.find(s=>Number(s.slot_id)===Number(activeSlotId))||slots[0]||null}
-function renderSlots(preferId=null){const keep=preferId??activeSlotId??slots[0]?.slot_id;$('slotSelect').innerHTML='';for(const s of slots){const o=document.createElement('option');o.value=s.slot_id;o.textContent=s.name; $('slotSelect').appendChild(o)}activeSlotId=slots.some(s=>Number(s.slot_id)===Number(keep))?Number(keep):Number(slots[0]?.slot_id||0);$('slotSelect').value=String(activeSlotId);const s=activeSlot();if(s){$('slotName').value=s.name;$('slotRandom').checked=!!s.random_course_enabled;$('activeSlotLabel').textContent=s.name}else{$('slotName').value='';$('activeSlotLabel').textContent=''}}
+function editingSlot(){return slots.find(s=>Number(s.slot_id)===Number(editingSlotId))||null}
+function slotConditionSummary(s){const c=s?.condition;if(!c)return `未反映 / ${Number(s?.materialized_count||0).toLocaleString()}譜面`;const table=options?.tables?.find(t=>t.table_id===c.table_id);const levels=table?.levels||[];const levelText=order=>levels.find(x=>Number(x.level_order)===Number(order))?.level_text??String(order);let text=`${table?.table_name||'難易度表'} / ${levelText(c.level_min_order)}～${levelText(c.level_max_order)}`;if(c.attr_enabled){const a=options?.attributes?.find(x=>Number(x.value)===Number(c.attr_code));text+=` / ${a?.label||'傾向指定'}`}text+=` / ${Number(s.materialized_count||0).toLocaleString()}譜面`;return text}
+function renderSavedSlots(){const root=$('savedSlots');root.innerHTML='';$('savedSlotCount').textContent=`(${slots.length})`;if(!slots.length){const e=document.createElement('div');e.className='empty-state';e.textContent='保存した検索結果はありません';root.appendChild(e);syncSearchModeUI();return}for(const s of slots){const row=document.createElement('div');row.className='saved-slot'+(Number(s.slot_id)===Number(editingSlotId)?' editing':'');row.dataset.slotId=String(s.slot_id);const handle=document.createElement('div');handle.className='saved-slot-handle';handle.textContent='≡';handle.title='ドラッグして並べ替え';handle.draggable=true;handle.ondragstart=e=>{dragSlotId=Number(s.slot_id);row.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(s.slot_id))};handle.ondragend=()=>{dragSlotId=null;for(const el of root.querySelectorAll('.saved-slot'))el.classList.remove('dragging','drag-over')};row.ondragover=e=>{if(dragSlotId==null||dragSlotId===Number(s.slot_id))return;e.preventDefault();row.classList.add('drag-over')};row.ondragleave=()=>row.classList.remove('drag-over');row.ondrop=e=>{e.preventDefault();row.classList.remove('drag-over');if(dragSlotId==null||dragSlotId===Number(s.slot_id))return;const ids=slots.map(x=>Number(x.slot_id));const from=ids.indexOf(Number(dragSlotId));let to=ids.indexOf(Number(s.slot_id));if(from<0||to<0)return;const [moved]=ids.splice(from,1);if(e.clientY>row.getBoundingClientRect().top+row.getBoundingClientRect().height/2)to+=from<to?0:1;else if(from<to)to-=1;to=Math.max(0,Math.min(ids.length,to));ids.splice(to,0,moved);reorderSavedSlots(ids)};row.appendChild(handle);const body=document.createElement('div');const name=document.createElement('div');name.className='saved-slot-name';name.textContent=s.name;body.appendChild(name);const meta=document.createElement('div');meta.className='saved-slot-meta';meta.textContent=slotConditionSummary(s)+(s.random_course_enabled?' / RANDOM 4':'');body.appendChild(meta);row.appendChild(body);const actions=document.createElement('div');actions.className='saved-slot-actions';const edit=document.createElement('button');edit.textContent=Number(s.slot_id)===Number(editingSlotId)?'編集中':'編集';edit.onclick=()=>beginEditSlot(s.slot_id);actions.appendChild(edit);const copy=document.createElement('button');copy.textContent='複製';copy.onclick=()=>duplicateSavedSlot(s.slot_id);actions.appendChild(copy);const up=document.createElement('button');up.className='icon';up.textContent='▲';up.title='上へ';up.disabled=slots[0]===s;up.onclick=()=>moveSavedSlot(s.slot_id,-1);actions.appendChild(up);const down=document.createElement('button');down.className='icon';down.textContent='▼';down.title='下へ';down.disabled=slots[slots.length-1]===s;down.onclick=()=>moveSavedSlot(s.slot_id,1);actions.appendChild(down);const del=document.createElement('button');del.className='danger';del.textContent='削除';del.onclick=()=>deleteSavedSlot(s.slot_id);actions.appendChild(del);row.appendChild(actions);root.appendChild(row)}syncSearchModeUI()}
+function syncSearchModeUI(){const s=editingSlot();const editing=!!s;$('searchModeTitle').textContent=editing?`検索条件：${s.name}`:'検索条件';$('searchModePill').textContent=editing?'EDIT':'NEW';$('searchModePill').className='mode-pill'+(editing?' edit':'');$('editSlotBox').classList.toggle('hidden',!editing);$('saveSearch').classList.toggle('hidden',editing);$('finishEdit').classList.toggle('hidden',!editing);$('reset').textContent=editing?'保存済み条件へ戻す':'条件を初期化';$('applyGuide').classList.toggle('new',!editing);if(editing){$('slotName').value=s.name;$('slotRandom').checked=!!s.random_course_enabled;$('applyGuideText').innerHTML='保存後フォルダーを開き直すと内容が更新されます。<br>(名前・並び・RANDOM 4の変更だけはbeatoraja再起動が必要です)'}else{$('applyGuideText').textContent='下の「この検索結果をフォルダーとして保存」で追加します。新しいフォルダーを表示するにはbeatorajaを再起動してください。'}requestAnimationFrame(()=>layoutSearchWorkspace(false))}
+function startNewSearch(reset=true){editingSlotId=null;if(reset)setCondition(defaultCondition());renderSavedSlots();if(reset)search()}
+function beginEditSlot(slotId){const s=slots.find(x=>Number(x.slot_id)===Number(slotId));if(!s)return;editingSlotId=Number(s.slot_id);setCondition(s.condition||defaultCondition());renderSavedSlots();search();msg(`「${s.name}」を編集中です。`,'ok')}
 function selectedTable(){return options.tables.find(x=>x.table_id===$('table').value)}
 function fillLevels(prefer=null){const table=selectedTable();const levels=table?table.levels:[];fillSelect($('levelMin'),levels,'level_order','level_text');fillSelect($('levelMax'),levels,'level_order','level_text');if(levels.length){$('levelMin').value=prefer?.level_min_order??levels[0].level_order;$('levelMax').value=prefer?.level_max_order??levels[levels.length-1].level_order}}
 function defaultCondition(){const table=options.tables[0];const levels=table?.levels||[];return{table_id:table?.table_id||'',level_min_order:levels[0]?.level_order??0,level_max_order:levels[levels.length-1]?.level_order??0,attr_enabled:false,attr_code:0,include_secondary:true,bpm_min:null,bpm_max:null,lamp_value:'any',density_mode:'any',density_percent:null,last_play_days_min:null,other_attr_max:null,randa_speed:'any',randa_shape:'any',randa_shape_min:null}}
-function readCondition(){const attr=$('attr').value,densityMode=$('densityMode').value;return{slot_id:activeSlotId,table_id:$('table').value,level_min_order:Number($('levelMin').value),level_max_order:Number($('levelMax').value),attr_enabled:attr!=='none',attr_code:attr==='none'?0:Number(attr),include_secondary:$('secondary').checked,bpm_min:$('bpmMin').value===''?null:Number($('bpmMin').value),bpm_max:$('bpmMax').value===''?null:Number($('bpmMax').value),lamp_value:$('lamp').value,density_mode:densityMode,density_percent:densityMode==='any'?null:Number($('densityPercent').value),last_play_days_min:$('lastPlayDays').value===''?null:Number($('lastPlayDays').value),other_attr_max:$('otherAttrMax').value===''?null:Number($('otherAttrMax').value),randa_speed:$('randaSpeed').value,randa_shape:$('randaShape').value,randa_shape_min:$('randaShape').value==='any'||$('randaShapeMin').value===''?null:Number($('randaShapeMin').value),sort_key:$('sortKey').value,sort_desc:$('sortDir').value==='desc'}}
+function readCondition(){const analysisReady=hasAnalysis(),attr=analysisReady?$('attr').value:'none',densityMode=analysisReady?$('densityMode').value:'any';return{slot_id:editingSlotId,table_id:$('table').value,level_min_order:Number($('levelMin').value),level_max_order:Number($('levelMax').value),attr_enabled:attr!=='none',attr_code:attr==='none'?0:Number(attr),include_secondary:$('secondary').checked,bpm_min:!analysisReady||$('bpmMin').value===''?null:Number($('bpmMin').value),bpm_max:!analysisReady||$('bpmMax').value===''?null:Number($('bpmMax').value),lamp_value:$('lamp').value,density_mode:densityMode,density_percent:densityMode==='any'?null:Number($('densityPercent').value),last_play_days_min:$('lastPlayDays').value===''?null:Number($('lastPlayDays').value),other_attr_max:!analysisReady||$('otherAttrMax').value===''?null:Number($('otherAttrMax').value),randa_speed:analysisReady?$('randaSpeed').value:'any',randa_shape:analysisReady?$('randaShape').value:'any',randa_shape_min:!analysisReady||$('randaShape').value==='any'||$('randaShapeMin').value===''?null:Number($('randaShapeMin').value),sort_key:$('sortKey').value,sort_desc:$('sortDir').value==='desc'}}
 function setCondition(c){c=c||defaultCondition();if(!c.table_id&&options.tables[0])c.table_id=options.tables[0].table_id;$('table').value=c.table_id;fillLevels(c);$('attr').value=c.attr_enabled?String(c.attr_code):'none';$('secondary').checked=!!c.include_secondary;$('otherAttrMax').value=c.other_attr_max??'';$('bpmMin').value=c.bpm_min??'';$('bpmMax').value=c.bpm_max??'';$('lamp').value=c.lamp_value||'any';$('densityMode').value=c.density_mode||'any';$('densityPercent').value=c.density_percent??25;$('lastPlayDays').value=c.last_play_days_min??'';$('randaSpeed').value=c.randa_speed||'any';$('randaShape').value=c.randa_shape||'any';$('randaShapeMin').value=c.randa_shape_min??'';toggleDensity();updateSortAvailability()}
 function toggleDensity(){$('densityPercent').disabled=$('densityMode').value==='any'}
 const sortDirections={level:['低い→高い','高い→低い'],effective_bpm:['低い→高い','高い→低い'],trend:['弱い→強い','強い→弱い'],density:['低い→高い','高い→低い'],minbp:['少ない→多い','多い→少ない'],last_play:['古い→新しい','新しい→古い'],title:['A→Z','Z→A']};
 function updateSortDirectionLabels(){const labels=sortDirections[$('sortKey').value]||['昇順','降順'],cur=$('sortDir').value||'asc';$('sortDir').innerHTML=`<option value="asc">${labels[0]}</option><option value="desc">${labels[1]}</option>`;$('sortDir').value=cur}
-function updateSortAvailability(){const noAttr=$('attr').value==='none',isRanda=$('attr').value==='1';const trend=[...$('sortKey').options].find(o=>o.value==='trend');if(trend)trend.disabled=noAttr;if(noAttr&&$('sortKey').value==='trend')$('sortKey').value='level';$('otherAttrMax').disabled=noAttr;if(noAttr)$('otherAttrMax').value='';$('randaBox').classList.toggle('disabled',!isRanda);for(const id of ['randaSpeed','randaShape'])$(id).disabled=!isRanda;$('randaShapeMin').disabled=!isRanda||$('randaShape').value==='any';if(!isRanda){$('randaSpeed').value='any';$('randaShape').value='any';$('randaShapeMin').value=''}updateSortDirectionLabels()}
-function chartNode(item){const div=document.createElement('article');div.className='chart';div.title='ランプ: '+(item.clear_label||'NO PLAY');const lamp=document.createElement('span');lamp.className='lamp-strip lamp-'+Number(item.clear||0);lamp.setAttribute('aria-label','ランプ '+(item.clear_label||'NO PLAY'));div.appendChild(lamp);const head=document.createElement('div');head.className='chart-head';const title=document.createElement('div');title.className='chart-title';title.textContent=(item.title||'無題')+(item.subtitle?' ['+item.subtitle+']':'');head.appendChild(title);const memo=document.createElement('button');memo.className='memo-btn'+(item.memo?' has-memo':'');memo.setAttribute('aria-label',item.memo?'メモを編集':'メモを書く');memo.title=item.memo?'メモを編集':'メモを書く';memo.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z"></path><path d="m13.5 6.5 4 4"></path></svg>';memo.onclick=()=>openMemo(item);head.appendChild(memo);div.appendChild(head);const sub=document.createElement('div');sub.className='chart-sub';const membership=item.membership_text||item.level_text||'所属不明';const effectiveBpm=item.grid_bpm!=null?Number(item.grid_bpm).toFixed(1):'未解析';const minBpm=Number(item.minbpm||0),maxBpm=Number(item.maxbpm||0);const displayBpm=minBpm>0&&maxBpm>0?(minBpm===maxBpm?String(maxBpm):(String(minBpm)+'-'+String(maxBpm))):(maxBpm>0?String(maxBpm):(minBpm>0?String(minBpm):'—'));const bpmText='BPM '+displayBpm+'('+effectiveBpm+')';const addMeta=(text,cls='')=>{const span=document.createElement('span');span.className='chart-meta-item'+(cls?(' '+cls):'');span.textContent=text;sub.appendChild(span)};addMeta(membership,'chart-meta-memberships');addMeta(bpmText);if(item.artist)addMeta(item.artist);div.appendChild(sub);const bottom=document.createElement('div');bottom.className='chart-bottom';const trend=document.createElement('div');trend.className='trend-block';const caption=document.createElement('div');caption.className='trend-caption';caption.textContent=item.attr_label+(item.attr2_label?' / 第2: '+item.attr2_label:'');trend.appendChild(caption);const gauges=document.createElement('div');gauges.className='trend-gauges';const scores=item.trend_scores||{};const randaHigh=Number(item.grid_bpm||0)>=195;const addGauge=(key,label,code,opt={})=>{const primaryMatch=Number(item.attr||0)===code&&(code!==1||randaHigh===!!opt.high);const secondaryMatch=Number(item.attr2||0)===code&&(code!==1||randaHigh===!!opt.high);const g=document.createElement('div');g.className='trend-gauge'+(opt.detail?' randa-detail':'')+(primaryMatch?' is-primary':'')+(secondaryMatch?' is-secondary':'');const track=document.createElement('div');track.className='trend-track';const fill=document.createElement('div');fill.className='trend-fill';const score=Math.max(0,Math.min(1,Number(scores[key]||0)));fill.style.height=Math.max(1,Math.round(score*22))+'px';track.title=label+' '+Math.round(score*100)+'%';track.appendChild(fill);g.appendChild(track);const lab=document.createElement('span');lab.className='trend-label';lab.textContent=label;g.appendChild(lab);gauges.appendChild(g)};const sep=()=>{const e=document.createElement('span');e.className='trend-sep';gauges.appendChild(e)};addGauge('ude','腕',2);addGauge('yubi','指',3);sep();addGauge('mid_randa','中',1,{high:false});addGauge('mid_33','33',1,{detail:true,high:false});addGauge('mid_42','42',1,{detail:true,high:false});addGauge('mid_51','51',1,{detail:true,high:false});sep();addGauge('high_randa','高',1,{high:true});addGauge('high_33','33',1,{detail:true,high:true});addGauge('high_42','42',1,{detail:true,high:true});addGauge('high_51','51',1,{detail:true,high:true});sep();addGauge('delay','遅',4);trend.appendChild(gauges);bottom.appendChild(trend);const stats=document.createElement('div');stats.className='chart-stats';for(const text of [item.avg_density!=null?('密 '+Number(item.avg_density).toFixed(2)):'密 —',item.minbp!=null?('BP '+item.minbp):'BP —','PLAY '+Number(item.playcount||0),item.last_play_days!=null?('最終 '+item.last_play_days+'日前'):'最終 —']){const st=document.createElement('span');st.className='chart-stat';st.textContent=text;stats.appendChild(st)}bottom.appendChild(stats);div.appendChild(bottom);return div}
-function render(data){lastResult=data;$('count').textContent=Number(data.total||0).toLocaleString();$('shown').textContent=data.total>data.shown?'（先頭'+data.shown+'件を表示）':'';$('hint').textContent=data.total?'内容を確認し、下の反映ボタンで現在の出力先だけ更新します。':'条件に一致する譜面はありません。';const root=$('results');root.innerHTML='';for(const item of data.items)root.appendChild(chartNode(item))}
-async function search(){if(!options?.tables?.length)return;msg('検索中…');$('search').disabled=true;try{const data=await api('/api/search','POST',readCondition());render(data);msg('候補を更新しました','ok')}catch(e){msg(e.message,'error')}finally{$('search').disabled=false}}
-function schedule(){clearTimeout(timer);timer=setTimeout(search,320)}
-async function apply(){const s=activeSlot();if(!s)return;msg(`${s.name} へ反映中…`);$('apply').disabled=true;try{const data=await api('/api/apply','POST',readCondition());s.condition=data.condition;s.active=true;s.materialized_count=data.materialized_count;renderSlots(s.slot_id);msg(`${s.name} に反映しました。beatorajaでこのフォルダーを開き直してください。`,'ok')}catch(e){msg(e.message,'error')}finally{$('apply').disabled=false}}
-async function mutateSlot(body,preferId=null){try{const data=await api('/api/slot','POST',body);slots=data.slots||slots;renderSlots(preferId??data.slot?.slot_id);$('restartNote').textContent='フォルダー構成を変更しました。beatoraja再起動後に名前・並び・RANDOM 4へ反映されます。';return data}catch(e){msg(e.message,'error');return null}}
-async function saveSlot(){const s=activeSlot();if(!s)return;const data=await mutateSlot({action:'update',slot_id:s.slot_id,name:$('slotName').value,random_course_enabled:$('slotRandom').checked},s.slot_id);if(data)msg('フォルダー設定を保存しました','ok')}
-async function addSlot(){const data=await mutateSlot({action:'create'},null);if(data){setCondition(defaultCondition());await search();msg('検索フォルダーを追加しました','ok')}}
-async function cloneSlot(){const s=activeSlot();if(!s)return;const suggested=s.name+' コピー';const name=prompt('複製後のフォルダー名',suggested);if(name===null)return;const data=await mutateSlot({action:'create',clone_slot_id:s.slot_id,name},null);if(data){const n=activeSlot();setCondition(n?.condition||defaultCondition());await search();msg('検索フォルダーを複製しました','ok')}}
-async function deleteSlot(){const s=activeSlot();if(!s||!confirm(`「${s.name}」を削除しますか？`))return;const data=await mutateSlot({action:'delete',slot_id:s.slot_id});if(data){setCondition(activeSlot()?.condition||defaultCondition());await search();msg('検索フォルダーを削除しました','ok')}}
-async function moveSlot(direction){const s=activeSlot();if(!s)return;const data=await mutateSlot({action:'move',slot_id:s.slot_id,direction},s.slot_id);if(data)msg('並び順を変更しました','ok')}
-function switchSlot(){activeSlotId=Number($('slotSelect').value);renderSlots(activeSlotId);setCondition(activeSlot()?.condition||defaultCondition());search()}
+function hasAnalysis(){return Number(options?.analysis_count||0)>0}
+function updateSortAvailability(){const analysisReady=hasAnalysis();if(!analysisReady){$('attr').value='none';$('bpmMin').value='';$('bpmMax').value='';$('densityMode').value='any';$('otherAttrMax').value='';$('randaSpeed').value='any';$('randaShape').value='any';$('randaShapeMin').value=''}const noAttr=!analysisReady||$('attr').value==='none',isRanda=analysisReady&&$('attr').value==='1';$('attr').disabled=!analysisReady;$('secondary').disabled=!analysisReady;for(const id of ['bpmMin','bpmMax','densityMode'])$(id).disabled=!analysisReady;$('densityPercent').disabled=!analysisReady||$('densityMode').value==='any';for(const key of ['effective_bpm','trend','density']){const option=[...$('sortKey').options].find(o=>o.value===key);if(option)option.disabled=!analysisReady||(key==='trend'&&noAttr)}if(!analysisReady&&['effective_bpm','trend','density'].includes($('sortKey').value))$('sortKey').value='level';if(noAttr&&$('sortKey').value==='trend')$('sortKey').value='level';$('otherAttrMax').disabled=noAttr;if(noAttr)$('otherAttrMax').value='';$('randaBox').classList.toggle('disabled',!isRanda);for(const id of ['randaSpeed','randaShape'])$(id).disabled=!isRanda;$('randaShapeMin').disabled=!isRanda||$('randaShape').value==='any';if(!isRanda){$('randaSpeed').value='any';$('randaShape').value='any';$('randaShapeMin').value=''}updateSortDirectionLabels()}
+function chartNode(item){
+  const analyzed=!!item.analysis_available;
+  const div=document.createElement('article');div.className='chart';div.title='ランプ: '+(item.clear_label||'NO PLAY');
+  const lamp=document.createElement('span');lamp.className='lamp-strip lamp-'+Number(item.clear||0);lamp.setAttribute('aria-label','ランプ '+(item.clear_label||'NO PLAY'));div.appendChild(lamp);
+  const head=document.createElement('div');head.className='chart-head';
+  const title=document.createElement('div');title.className='chart-title';title.textContent=(item.title||'無題')+(item.subtitle?' ['+item.subtitle+']':'');head.appendChild(title);
+  const memo=document.createElement('button');memo.className='memo-btn'+(item.memo?' has-memo':'');memo.setAttribute('aria-label',item.memo?'メモを編集':'メモを書く');memo.title=item.memo?'メモを編集':'メモを書く';memo.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Z"></path><path d="m13.5 6.5 4 4"></path></svg>';memo.onclick=()=>openMemo(item);head.appendChild(memo);div.appendChild(head);
+  const sub=document.createElement('div');sub.className='chart-sub';
+  const membership=item.membership_text||item.level_text||'所属不明';
+  const minBpm=Number(item.minbpm||0),maxBpm=Number(item.maxbpm||0);
+  const displayBpm=minBpm>0&&maxBpm>0?(minBpm===maxBpm?String(maxBpm):(String(minBpm)+'-'+String(maxBpm))):(maxBpm>0?String(maxBpm):(minBpm>0?String(minBpm):'—'));
+  const bpmText='BPM '+displayBpm+(analyzed&&item.grid_bpm!=null?'('+Number(item.grid_bpm).toFixed(1)+')':'');
+  const addMeta=(text,cls='')=>{const span=document.createElement('span');span.className='chart-meta-item'+(cls?(' '+cls):'');span.textContent=text;sub.appendChild(span)};
+  addMeta(membership,'chart-meta-memberships');addMeta(bpmText);if(item.artist)addMeta(item.artist);div.appendChild(sub);
+  const bottom=document.createElement('div');bottom.className='chart-bottom';
+  if(analyzed){
+    const trend=document.createElement('div');trend.className='trend-block';
+    const caption=document.createElement('div');caption.className='trend-caption';caption.textContent=item.attr_label+(item.attr2_label?' / 第2: '+item.attr2_label:'');trend.appendChild(caption);
+    const gauges=document.createElement('div');gauges.className='trend-gauges';const scores=item.trend_scores||{};const randaHigh=Number(item.grid_bpm||0)>=195;
+    const addGauge=(key,label,code,opt={})=>{const primaryMatch=Number(item.attr||0)===code&&(code!==1||randaHigh===!!opt.high);const secondaryMatch=Number(item.attr2||0)===code&&(code!==1||randaHigh===!!opt.high);const g=document.createElement('div');g.className='trend-gauge'+(opt.detail?' randa-detail':'')+(primaryMatch?' is-primary':'')+(secondaryMatch?' is-secondary':'');const track=document.createElement('div');track.className='trend-track';const fill=document.createElement('div');fill.className='trend-fill';const score=Math.max(0,Math.min(1,Number(scores[key]||0)));fill.style.height=Math.max(1,Math.round(score*22))+'px';track.title=label+' '+Math.round(score*100)+'%';track.appendChild(fill);g.appendChild(track);const lab=document.createElement('span');lab.className='trend-label';lab.textContent=label;g.appendChild(lab);gauges.appendChild(g)};
+    const sep=()=>{const e=document.createElement('span');e.className='trend-sep';gauges.appendChild(e)};
+    addGauge('ude','腕',2);addGauge('yubi','指',3);sep();addGauge('mid_randa','中',1,{high:false});addGauge('mid_33','33',1,{detail:true,high:false});addGauge('mid_42','42',1,{detail:true,high:false});addGauge('mid_51','51',1,{detail:true,high:false});sep();addGauge('high_randa','高',1,{high:true});addGauge('high_33','33',1,{detail:true,high:true});addGauge('high_42','42',1,{detail:true,high:true});addGauge('high_51','51',1,{detail:true,high:true});sep();addGauge('delay','遅',4);
+    trend.appendChild(gauges);bottom.appendChild(trend);
+  }
+  const stats=document.createElement('div');stats.className='chart-stats';
+  const statTexts=[];if(analyzed)statTexts.push(item.avg_density!=null?('密 '+Number(item.avg_density).toFixed(2)):'密 —');statTexts.push(item.minbp!=null?('BP '+item.minbp):'BP —','PLAY '+Number(item.playcount||0),item.last_play_days!=null?('最終 '+item.last_play_days+'日前'):'最終 —');
+  for(const text of statTexts){const st=document.createElement('span');st.className='chart-stat';st.textContent=text;stats.appendChild(st)}
+  bottom.appendChild(stats);div.appendChild(bottom);return div
+}
+function render(data){lastResult=data;$('count').textContent=Number(data.total||0).toLocaleString();$('shown').textContent=data.total>data.shown?'（先頭'+data.shown+'件を表示）':'';$('hint').textContent=data.total?'':'条件に一致する譜面はありません。';const root=$('results');root.innerHTML='';for(const item of data.items)root.appendChild(chartNode(item))}
+async function search(){if(!options?.tables?.length)return;const condition=readCondition();msg('検索中…');$('search').disabled=true;try{const data=await api('/api/search','POST',condition);render(data);msg(data.analysis_available?'候補を更新しました':'解析前のため、解析データを使わず候補を更新しました','ok')}catch(e){msg(e.message,'error')}finally{$('search').disabled=false}}
+function schedule(){clearTimeout(timer);timer=setTimeout(()=>search(),320)}
+async function mutateSlot(body){try{const data=await api('/api/slot','POST',body);slots=data.slots||slots;if(editingSlotId!=null&&!slots.some(s=>Number(s.slot_id)===Number(editingSlotId)))editingSlotId=null;renderSavedSlots();$('restartNote').textContent='フォルダー構成を変更しました。beatoraja再起動後に名前・並び・RANDOM 4へ反映されます。';return data}catch(e){msg(e.message,'error');return null}}
+async function saveAndFinishEdit(){const s=editingSlot();if(!s)return;const name=$('slotName').value.trim();if(!name){msg('フォルダー名を入力してください','error');return}clearTimeout(timer);timer=null;const randomEnabled=$('slotRandom').checked;const structureChanged=name!==s.name||randomEnabled!==!!s.random_course_enabled;const condition=readCondition();$('finishEdit').disabled=true;try{await api('/api/apply','POST',{...condition,slot_id:s.slot_id});const data=await api('/api/slot','POST',{action:'update',slot_id:s.slot_id,name,random_course_enabled:randomEnabled});slots=data.slots||slots;editingSlotId=null;setCondition(defaultCondition());renderSavedSlots();await search();$('restartNote').textContent=structureChanged?'名前・RANDOM 4の変更はbeatoraja再起動後に反映されます。':'';msg(`「${name}」を保存しました。`,'ok')}catch(e){msg(e.message,'error')}finally{$('finishEdit').disabled=false}}
+function suggestedSlotName(){const used=new Set(slots.map(s=>String(s.name||'').toLowerCase()));let n=1;while(used.has(`検索結果 ${n}`.toLowerCase()))n++;return `検索結果 ${n}`}
+function openSaveSearchDialog(){$('saveSearchName').value=suggestedSlotName();$('saveSearchRandom').checked=true;$('saveSearchDialog').showModal();setTimeout(()=>$('saveSearchName').select(),0)}
+async function confirmSaveSearch(){const name=$('saveSearchName').value.trim();if(!name){msg('フォルダー名を入力してください','error');return}const condition=readCondition();$('saveSearchConfirm').disabled=true;let createdId=null;try{const created=await api('/api/slot','POST',{action:'create',name,random_course_enabled:$('saveSearchRandom').checked});slots=created.slots||slots;createdId=Number(created.slot?.slot_id);renderSavedSlots();const applied=await api('/api/apply','POST',{...condition,slot_id:createdId});const slot=slots.find(s=>Number(s.slot_id)===createdId);if(slot){slot.condition=applied.condition;slot.active=true;slot.materialized_count=applied.materialized_count}renderSavedSlots();$('saveSearchDialog').close();$('restartNote').textContent='検索フォルダーへ現在の検索結果を保存しました。新しいフォルダーを表示するにはbeatorajaを再起動してください。';msg(`「${name}」を保存しました。`,'ok')}catch(e){if(createdId!=null){try{const cleanup=await api('/api/slot','POST',{action:'delete',slot_id:createdId});slots=cleanup.slots||slots;renderSavedSlots()}catch(_){}}msg(e.message,'error')}finally{$('saveSearchConfirm').disabled=false}}
+async function duplicateSavedSlot(slotId){const s=slots.find(x=>Number(x.slot_id)===Number(slotId));if(!s)return;const name=prompt('複製後のフォルダー名',s.name+' コピー');if(name===null)return;const data=await mutateSlot({action:'create',clone_slot_id:s.slot_id,name,random_course_enabled:s.random_course_enabled});if(data)msg(`「${s.name}」を複製しました`,'ok')}
+async function deleteSavedSlot(slotId){const s=slots.find(x=>Number(x.slot_id)===Number(slotId));if(!s||!confirm(`「${s.name}」を削除しますか？`))return;const wasEditing=Number(editingSlotId)===Number(slotId);const data=await mutateSlot({action:'delete',slot_id:s.slot_id});if(data){if(wasEditing)startNewSearch(true);msg('検索フォルダーを削除しました','ok')}}
+async function reorderSavedSlots(ids){const data=await mutateSlot({action:'reorder',slot_ids:ids});if(data)msg('保存フォルダーの並び順を変更しました','ok')}
+async function moveSavedSlot(slotId,direction){const ids=slots.map(s=>Number(s.slot_id));const index=ids.indexOf(Number(slotId)),target=index+Number(direction);if(index<0||target<0||target>=ids.length)return;[ids[index],ids[target]]=[ids[target],ids[index]];await reorderSavedSlots(ids)}
 function openMemo(item){memoSha=item.sha256;$('memoTitle').textContent=(item.title||'無題')+(item.subtitle?' ['+item.subtitle+']':'');$('memoText').value=item.memo||'';$('memoDialog').showModal()}
 async function saveMemo(){try{const data=await api('/api/note','POST',{sha256:memoSha,memo:$('memoText').value});if(lastResult){const item=lastResult.items.find(x=>x.sha256===memoSha);if(item)item.memo=data.memo;render(lastResult)}$('memoDialog').close();msg('メモを保存しました','ok')}catch(e){msg(e.message,'error')}}
-async function init(){try{options=await api('/api/options');slots=options.slots||[];fillSelect($('table'),options.tables,'table_id','table_name');for(const a of options.attributes){const o=document.createElement('option');o.value=a.value;o.textContent=a.label;$('attr').appendChild(o)}fillSelect($('lamp'),options.lamps,'value','label');renderSlots();setCondition(activeSlot()?.condition||defaultCondition());if(!options.analysis_count)msg('解析結果がsongdata.dbへ同期されていません。傾向・BPM・平均密度指定では0件になる可能性があります。','error');await search()}catch(e){msg(e.message,'error')}}
+async function init(){try{options=await api('/api/options');slots=options.slots||[];fillSelect($('table'),options.tables,'table_id','table_name');for(const a of options.attributes){const o=document.createElement('option');o.value=a.value;o.textContent=a.label;$('attr').appendChild(o)}fillSelect($('lamp'),options.lamps,'value','label');editingSlotId=null;renderSavedSlots();setCondition(defaultCondition());await search()}catch(e){msg(e.message,'error')}}
 $('tabSearch').onclick=()=>setTab('search');$('tabNext').onclick=()=>setTab('next');$('nextRefresh').onclick=refreshNext;const savedNextSort=localStorage.getItem('orajaNextSourceSort');if(savedNextSort&&[...$('nextSourceSort').options].some(o=>o.value===savedNextSort))$('nextSourceSort').value=savedNextSort;$('nextSourceSort').onchange=()=>{localStorage.setItem('orajaNextSourceSort',$('nextSourceSort').value);if(nextState)renderNext(nextState)};$('nextEasyAll').onclick=()=>selectAllNext('easy',false);$('nextHardAll').onclick=()=>selectAllNext('hard',false);$('nextExcludedEasyAll').onclick=()=>selectAllNext('easy',true);$('nextExcludedHardAll').onclick=()=>selectAllNext('hard',true);$('nextEasyExclude').onclick=()=>bulkNextExcluded(true,'easy');$('nextHardExclude').onclick=()=>bulkNextExcluded(true,'hard');$('nextExcludedEasyRestore').onclick=()=>bulkNextExcluded(false,'easy');$('nextExcludedHardRestore').onclick=()=>bulkNextExcluded(false,'hard');
-$('slotSelect').addEventListener('change',switchSlot);$('slotSave').onclick=saveSlot;$('slotAdd').onclick=addSlot;$('slotClone').onclick=cloneSlot;$('slotDelete').onclick=deleteSlot;$('slotUp').onclick=()=>moveSlot(-1);$('slotDown').onclick=()=>moveSlot(1);
-$('table').addEventListener('change',()=>{fillLevels();schedule()});$('densityMode').addEventListener('change',()=>{toggleDensity();schedule()});$('attr').addEventListener('change',()=>{updateSortAvailability();schedule()});$('randaShape').addEventListener('change',()=>{updateSortAvailability();schedule()});$('sortKey').addEventListener('change',()=>{updateSortDirectionLabels();schedule()});$('sortDir').addEventListener('change',schedule);for(const id of ['levelMin','levelMax','secondary','bpmMin','bpmMax','lamp','densityPercent','lastPlayDays','otherAttrMax','randaSpeed','randaShapeMin'])$(id).addEventListener('change',schedule);$('search').onclick=search;$('apply').onclick=apply;$('reset').onclick=()=>{setCondition(activeSlot()?.condition||defaultCondition());search()};$('memoCancel').onclick=()=>$('memoDialog').close();$('memoSave').onclick=saveMemo;init();
+$('saveSearch').onclick=openSaveSearchDialog;$('finishEdit').onclick=saveAndFinishEdit;$('saveSearchCancel').onclick=()=>$('saveSearchDialog').close();$('saveSearchConfirm').onclick=confirmSaveSearch;
+$('table').addEventListener('change',()=>{fillLevels();schedule()});$('densityMode').addEventListener('change',()=>{toggleDensity();schedule()});$('attr').addEventListener('change',()=>{updateSortAvailability();schedule()});$('randaShape').addEventListener('change',()=>{updateSortAvailability();schedule()});$('sortKey').addEventListener('change',()=>{updateSortDirectionLabels();schedule()});$('sortDir').addEventListener('change',()=>schedule());for(const id of ['levelMin','levelMax','secondary','bpmMin','bpmMax','lamp','densityPercent','lastPlayDays','otherAttrMax','randaSpeed','randaShapeMin'])$(id).addEventListener('change',()=>schedule());$('search').onclick=()=>search();$('reset').onclick=()=>{const s=editingSlot();setCondition(s?.condition||defaultCondition());search()};$('memoCancel').onclick=()=>$('memoDialog').close();$('memoSave').onclick=saveMemo;window.addEventListener('resize',()=>layoutSearchWorkspace(false));window.addEventListener('orientationchange',()=>setTimeout(()=>layoutSearchWorkspace(true),80));init().then(()=>requestAnimationFrame(()=>layoutSearchWorkspace(true)));
 </script></body></html>'''
 
 class DynamicSelectorService:
@@ -3421,6 +3633,7 @@ class DynamicSelectorService:
         enabled_table_ids: Iterable[str] | None = None,
         host: str = "0.0.0.0",
         port: int = DEFAULT_PORT,
+        run_mode: str = "embedded",
     ) -> None:
         self.env = env
         self.tables = list(tables)
@@ -3428,6 +3641,7 @@ class DynamicSelectorService:
         self.note_db = note_db
         self.host = host
         self.port = int(port)
+        self.run_mode = str(run_mode or "embedded")
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
         self.sync_stats: dict[str, int] = {}
@@ -3533,6 +3747,18 @@ class DynamicSelectorService:
                 parsed = urllib.parse.urlparse(self.path)
                 request_id: str | None = None
                 try:
+                    if parsed.path == "/api/control/stop":
+                        client = self.client_address[0] if self.client_address else ""
+                        if client not in {"127.0.0.1", "::1"}:
+                            raise DynamicSelectorError("停止操作はサーバーを実行しているPCからのみ行えます")
+                        self._read_json()
+                        self._json({"ok": True, "stopping": True, "pid": os.getpid(), "port": service.port})
+                        threading.Thread(
+                            target=service.stop,
+                            name="oraja-constellator-stop",
+                            daemon=True,
+                        ).start()
+                        return
                     if parsed.path == "/api/apply":
                         request_id = uuid.uuid4().hex[:12]
                         _append_debug_log("apply_request", {
@@ -3575,6 +3801,10 @@ class DynamicSelectorService:
                             raise DynamicSelectorError("この難易度表は現在使用状態ではありません")
                         # 反映前に同じ条件で検索できることを確認する。並び順はbeatoraja側の抽出条件には影響させない。
                         result = query_candidates(service.env, condition, service.note_db, limit=1)
+                        # With no usable analysis rows, query_candidates removes
+                        # analysis-only filters so the saved folder matches the
+                        # basic search the user actually saw.
+                        condition = SearchCondition.from_payload(result["condition"])
                         _append_debug_log("apply_search_checked", {
                             "request_id": request_id,
                             "port": service.port,
@@ -3629,6 +3859,7 @@ class DynamicSelectorService:
                                 service.env.song_db,
                                 name=payload.get("name"),
                                 clone_slot_id=int(clone_id) if clone_id not in (None, "") else None,
+                                random_course_enabled=bool(payload.get("random_course_enabled", True)),
                             )
                             service.refresh_folder_structure()
                             self._json({"ok": True, "slot": slot, "slots": list_search_slots(service.env.song_db), "restart_required": True})
@@ -3649,6 +3880,12 @@ class DynamicSelectorService:
                         elif action == "move":
                             slots = move_search_slot(
                                 service.env.song_db, int(payload.get("slot_id")), int(payload.get("direction") or 1)
+                            )
+                            service.refresh_folder_structure()
+                            self._json({"ok": True, "slots": slots, "restart_required": True})
+                        elif action == "reorder":
+                            slots = reorder_search_slots(
+                                service.env.song_db, payload.get("slot_ids") or []
                             )
                             service.refresh_folder_structure()
                             self._json({"ok": True, "slots": slots, "restart_required": True})
@@ -3813,4 +4050,6 @@ class DynamicSelectorService:
             "debug_log": str(_debug_log_path()),
             "app_version": APP_VERSION,
             "pid": os.getpid(),
+            "port": self.port,
+            "run_mode": self.run_mode,
         }
