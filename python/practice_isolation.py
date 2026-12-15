@@ -1,4 +1,4 @@
-"""Chart measurements and the separate five-way practice-folder partition."""
+"""Chart measurements and optional practice-folder isolation."""
 from bisect import bisect_left
 from collections import Counter, defaultdict
 import json
@@ -9,7 +9,6 @@ POLICY = json.loads((Path(__file__).resolve().parent / "resources" /
                      "practice_isolation.json").read_text(encoding="utf-8"))
 REASONS = {
     1: "長い低密度区間", 4: "ソフラン",
-    64: "判定保留",
 }
 REQUIRED_FEATURES = ("sparse_run_sec", "slow_simple_bars", "slow_busy_bars")
 # Retain the existing analysis cache schema, including the optional CN metric.
@@ -98,6 +97,4 @@ def isolation_reasons(row):
     if (number("slow_simple_bars") >= POLICY["slow_easy_measures"] or
             number("slow_busy_bars") > 0):
         reasons |= 4
-    if row.get("attr") not in (1, 2, 3, 4):
-        reasons |= 64
     return reasons

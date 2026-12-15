@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import urljoin
 
 APP_NAME = "oraja-constellator"
-APP_VERSION = "2.0.61"
+APP_VERSION = "2.0.62"
 
 
 # songdata.db is shared by the desktop UI, the dynamic-search HTTP server and beatoraja.
@@ -596,13 +596,18 @@ FILTER_PACK_ID_PREFIX = "pack:"
 
 # Keep the standard preset IDs so existing ON/OFF settings and generated
 # folder identities survive an upgrade (including old installed filter packs).
+# Preserve the isolation switch saved by v2.0.61, even with older filter packs.
+ISOLATION_BUCKET = -1
+ISOLATION_MASK = sum(ISOLATION_REASON_LABELS)
+UNDECIDED_PRESET_ID = "pack:official-standard:attr-pending"
 ISOLATION_PRESET_ID = "pack:official-standard:attr-undecided"
 PRACTICE_BUCKETS = {
     "pack:official-standard:attr-16th": 1,
     "pack:official-standard:attr-arm": 2,
     "pack:official-standard:attr-finger": 3,
     "pack:official-standard:attr-delay": 4,
-    ISOLATION_PRESET_ID: 0,
+    UNDECIDED_PRESET_ID: 0,
+    ISOLATION_PRESET_ID: ISOLATION_BUCKET,
 }
 PACK_EDITABLE_TYPES = {"int", "float"}
 
@@ -657,7 +662,7 @@ def _filter_pack_preset(pack_id: str, raw: dict[str, Any], source: Path) -> Pres
         raise ToolError(f"{source.name}: {local_id} に条件がありません")
     return Preset(
         preset_id=preset_id,
-        name="隔離枠" if PRACTICE_BUCKETS.get(preset_id) == 0 else name,
+        name="隔離枠" if preset_id == ISOLATION_PRESET_ID else name,
         visible=preset_id != ISOLATION_PRESET_ID and bool(raw.get("default_enabled", raw.get("visible", True))),
         join=join,
         conditions=conditions,
@@ -705,6 +710,10 @@ def load_filter_preset_packs(
                 preset = _filter_pack_preset(pack_id, item, path)
                 if preset.preset_id in seen_preset_ids:
                     raise ToolError(f"{path.name}: preset_idが重複しています: {preset.preset_id}")
+                if preset.preset_id == ISOLATION_PRESET_ID:
+                    pending = dict(item, preset_id=UNDECIDED_PRESET_ID.split(":")[-1],
+                                   name="判定保留", default_enabled=True)
+                    local.append(_filter_pack_preset(pack_id, pending, path))
                 local.append(preset)
             if not local:
                 raise ToolError(f"{path.name}: 有効なpresetsがありません")
@@ -1288,7 +1297,7 @@ def apply_first_run_defaults(settings: AppSettings) -> None:
     settings.simple_table_selection_initialized = True
     settings.isolation_details = False
     for preset in settings.presets:
-        enabled = bool(PRACTICE_BUCKETS.get(preset.preset_id)) or simple_filter_set_name(preset) in full_sets
+        enabled = (preset.preset_id in PRACTICE_BUCKETS and preset.preset_id != ISOLATION_PRESET_ID) or simple_filter_set_name(preset) in full_sets
         preset.visible = enabled
         settings.simple_preset_enabled[preset.preset_id] = enabled
     settings.setup_state = "pending"
@@ -5041,10 +5050,12 @@ def evaluate_preset(
 ) -> bool:
     bucket = PRACTICE_BUCKETS.get(preset.preset_id)
     if bucket is not None:
-        if not isolation_enabled:
-            return bool(bucket and analysis and not analysis.get("error") and analysis.get("attr") == bucket)
-        reasons = isolation_reasons(analysis)
-        return bool(reasons) if bucket == 0 else not reasons and (analysis or {}).get("attr") == bucket
+        if not analysis or analysis.get("error"):
+            return False
+        isolated = isolation_enabled and bool(isolation_reasons(analysis) & ISOLATION_MASK)
+        if bucket == ISOLATION_BUCKET:
+            return isolated
+        return not isolated and analysis.get("attr") == bucket
     enabled = [c for c in preset.conditions if c.enabled]
     if not enabled:
         return True
@@ -5747,12 +5758,12 @@ def preset_sql(preset: Preset | None, base_view_id: str, isolation_enabled: bool
         clean = ("SELECT 1 FROM bmscf_chart_analysis AS a "
                  "WHERE a.sha256 = lower(song.sha256) "
                  "AND COALESCE(a.error,'') = ''")
+        # Older databases may still carry the obsolete undecided flag (64).
+        flags = f"(COALESCE(a.isolation_reasons,0) & {ISOLATION_MASK})"
+        if bucket == ISOLATION_BUCKET:
+            return f"EXISTS ({clean} AND {flags} != 0)" if isolation_enabled else "0"
         if isolation_enabled:
-            clean += " AND a.isolation_reasons = 0"
-        if bucket == 0:
-            if not isolation_enabled:
-                return "0"
-            return f"NOT EXISTS ({clean} AND a.attr IN (1,2,3,4))"
+            clean += f" AND {flags} = 0"
         return f"EXISTS ({clean} AND a.attr = {bucket})"
     if preset is None or not preset.conditions:
         return "1"
@@ -5890,7 +5901,7 @@ def build_folder_tree(
         if view.preset_id == "__all__":
             lnode["all_view"] = view
         leaf = {"name": view.preset_name, "sql": leaf_sql(view)}
-        if isolation_details and PRACTICE_BUCKETS.get(view.preset_id) == 0:
+        if isolation_details and view.preset_id == ISOLATION_PRESET_ID:
             lookup = "SELECT 1 FROM bmscf_chart_analysis AS a WHERE a.sha256 = lower(song.sha256)"
             reasons = []
             for bit, label in ISOLATION_REASON_LABELS.items():

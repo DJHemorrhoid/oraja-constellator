@@ -2,9 +2,9 @@
   "schema_version": 1,
   "repository_url": "https://github.com/DJHemorrhoid/oraja-constellator",
   "app": {
-    "version": "2.0.61",
-    "url": "https://github.com/DJHemorrhoid/oraja-constellator/releases/download/v2.0.61/oraja-constellator_v2.0.61.zip",
-    "sha256": "e0ebce775e1059f5147431058d9ba6251ab67ca227ce1b15b4cd4da45f3f3083"
+    "version": "2.0.62",
+    "url": "https://github.com/DJHemorrhoid/oraja-constellator/releases/download/v2.0.62/oraja-constellator_v2.0.62.zip",
+    "sha256": "7118b54db94b23cb8a20a7074fe3448594cf03671675bd0f9fdb56d2ad243d9c"
   },
   "filter_settings": {
     "version": "2026.08.13.1",
